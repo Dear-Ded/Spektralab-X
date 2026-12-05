@@ -30,28 +30,36 @@
   }
   .tag.l { right: calc(50% + 14px); }
   .tag.r { left: calc(50% + 14px); }
-  .text { position: absolute; left: var(--pad); top: 0; bottom: 0; display: flex; flex-direction: column; justify-content: center; z-index: 4; }
-  .mark { width: 60px; height: 60px; margin-bottom: 30px; }
-  h1 { margin: 0; font-size: var(--fs); font-weight: 700; letter-spacing: -.045em; line-height: 1; }
-  .sub { margin-top: 18px; font-size: calc(var(--fs) * .33); font-weight: 600; letter-spacing: -.01em; }
-  .meta { margin-top: 26px; font: 400 15px "Cascadia Mono", Consolas, monospace; color: #8a8a90; letter-spacing: .02em; }
+  .text { position: absolute; left: var(--pad); top: 0; bottom: 0; max-width: 46%; display: flex; flex-direction: column; justify-content: center; z-index: 4; }
+  .mark { width: 58px; height: 58px; margin-bottom: 24px; }
+  h1 { margin: 0; font-size: var(--fs); font-weight: 700; letter-spacing: -.04em; line-height: 1; }
+  .sub { margin-top: 16px; font-size: calc(var(--fs) * .31); font-weight: 600; letter-spacing: -.01em; color: #f2efe9; }
+  .chips { margin-top: 22px; display: flex; flex-wrap: wrap; gap: 8px; }
+  .chip { padding: 5px 11px; border-radius: 999px; font: 500 13px "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; color: #e6dfd5; background: rgba(255,255,255,.08); border: 1px solid rgba(255,255,255,.16); }
+  .chip.ai { color: #f2af73; background: rgba(224,154,92,.14); border-color: rgba(224,154,92,.42); }
+  .meta { margin-top: 18px; font: 400 14px "Cascadia Mono", Consolas, monospace; color: #8a8a90; letter-spacing: .02em; }
   .bar { position: absolute; left: 0; right: 0; bottom: 0; height: 4px; z-index: 5;
     background: linear-gradient(90deg, #2f8cff, #1aa6a0 30%, #14b866 50%, #f5c400 72%, #ff4b3a); }
 </style>
 </head>
 <body>
   <div class="photo">
-    <img src="../../docs/site/img/hero-dunes-portra400.webp" alt="">
+    <img src="../../docs/site/img/full-lake-ektar100.webp" alt="">
     <img class="before" src="../../docs/site/img/full-lake-none.webp" alt="">
     <span class="line"></span>
     <span class="tag l">中性解码</span>
-    <span class="tag r">Kodak Portra 400</span>
+    <span class="tag r">Kodak Ektar 100</span>
   </div>
   <div class="text">
     <img class="mark" src="../../docs/site/mark.svg" alt="">
     <h1>Spektralab-X</h1>
-    <div class="sub">Android 上的胶片冲印模拟</div>
-    <div class="meta">SpektraLab 非官方移植 · GPL-3.0</div>
+    <div class="sub">物理光谱胶片暗房 · AI 冲印导演</div>
+    <div class="chips" id="chips">
+      <span class="chip ai">端云双擎 AI 试条</span>
+      <span class="chip">3D 参考图仿色</span>
+      <span class="chip">50 MP 分块冲印</span>
+    </div>
+    <div class="meta">Android 10+ · Vulkan GPU · GPL-3.0</div>
   </div>
   <div class="bar"></div>
   <script>
@@ -65,9 +73,13 @@
     st.setProperty('--fs', v('fs', '78') + 'px');
     if (q.get('lang') === 'en') {
       document.documentElement.lang = 'en';
-      document.querySelector('.sub').textContent = 'Film development simulation for Android';
-      document.querySelector('.meta').textContent = 'Unofficial SpektraLab port · GPL-3.0';
+      document.querySelector('.sub').textContent = 'Spectral Film Darkroom · AI Director';
+      document.querySelector('.meta').textContent = 'Android 10+ · Vulkan GPU · GPL-3.0';
       document.querySelector('.tag.l').textContent = 'Neutral decode';
+      document.getElementById('chips').innerHTML =
+        '<span class="chip ai">Spektra AI Director</span>' +
+        '<span class="chip">3D Film Match</span>' +
+        '<span class="chip">50 MP Tiled RAW</span>';
     }
   </script>
 </body>

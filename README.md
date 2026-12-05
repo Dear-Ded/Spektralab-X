@@ -1,4 +1,4 @@
-<a href="https://dear-ded.github.io/Spektralab-X/"><img src="docs/images/readme-banner.jpg" width="100%" alt="Spektralab-X：Android 上的胶片冲印模拟。右侧为同一张 RAW 的中性解码与 Kodak Portra 400 冲印对比"></a>
+<a href="https://dear-ded.github.io/Spektralab-X/"><img src="docs/images/readme-banner.jpg" width="100%" alt="Spektralab-X：物理光谱胶片暗房与 AI 冲印导演。右侧为同一张 RAW 的中性解码与 Kodak Ektar 100 冲印对比"></a>
 
 <p align="center">
   <a href="https://github.com/Dear-Ded/Spektralab-X/releases"><img alt="最新版本" src="https://img.shields.io/github/v/release/Dear-Ded/Spektralab-X?include_prereleases&sort=semver&style=flat-square&label=release&labelColor=1b1b1e&color=3a3a3f"></a>
@@ -17,12 +17,22 @@
   <a href="README.en.md">English</a>
 </p>
 
-Spektralab-X 是 [SpektraLab](https://github.com/JamesQiu2005/SpektraLab) 的非官方 Android 移植。它按负片曝光、显影、放大到相纸、扫描的顺序处理 RAW 和手机照片，胶片和相纸用的是 [spektrafilm](https://github.com/andreavolpato/spektrafilm) 的实测特性曲线和光谱灵敏度。计算在手机 GPU 上进行，照片不上传。
+Spektralab-X 是 [SpektraLab](https://github.com/JamesQiu2005/SpektraLab) 的非官方 Android 移植与深度演进版。它按负片曝光、显影、放大到相纸、扫描的真实物理顺序处理相机 RAW 和手机照片，胶片与相纸基于 [spektrafilm](https://github.com/andreavolpato/spektrafilm) 的实测特性曲线和光谱灵敏度，并内置**端云双擎「Spektra AI 光谱暗房导演」**、**50 MP 分块极致渲染**与**实体底片翻拍去橙罩反转**。
 
-应用免费，没有广告、内购和统计。默认仅在检查本仓库新版本时联网；若你在「AI 光谱暗房导演」中主动填写自有 API 密钥并开启云端多模态精调，则会向你指定的模型服务发送测光参数或 768px 脱敏预览图（离线校色、三联试条与参考图仿色全程在本地运行）。
+应用永久免费，没有广告、内购、账号与遥测统计。端侧光学测光、三联暗房试条与参考图仿色全程在手机本地完成；仅在你主动填写自有 API 密钥开启可选云端多模态精调时，才会向你指定的模型端点发送测光参数或 768px 脱敏预览图。
 
 > [!NOTE]
-> **现在是 Alpha 版。** 真机测试只在小米 13 Ultra 上做过，其余验证来自 CI 和云端测试，可能出现闪退、颜色不对或速度慢。遇到问题请[提交 issue](#反馈问题)。
+> **当前最新版本：`alpha v0.4.00`。** 真机深度测试在小米 13 Ultra 上完成，其余验证来自 CI 物理对照与云端回归，部分机型如遇兼容问题请[提交 issue](#反馈问题)。
+
+## 核心亮点（alpha v0.4.00）
+
+| 模块 | 核心能力 | 运行方式与性能 |
+| :--- | :--- | :--- |
+| **端侧暗房光学大脑** | 亚当斯十区（Zone 0–IX）曝光测光、色偏诊断与天空/人脸/主体空间锚点识别；支持**一键离线自动校色冲印**与「自然纪实 / 电影叙事 / 大师银盐」**三联暗房试条**（`0%–150%` 冲印浓度连续插值） | 100% 本地离线 · `< 25 ms` |
+| **参考图 3D 胶片反解仿色** | 任选一张心仪样片，通过 **3D Oklab 24 方向切片最优传输（Sliced OT）** 逆向匹配最接近的物理胶片与相纸组合、放大机黄/品红滤色头、单调曲线与冷暖分离，一键导出 `.spklook` | 100% 本地离线 · 零上传 |
+| **观片台 AI 选片与透光灯箱** | 5000K 灯箱支持一键切换**「原胶片（C-41 橙罩底片透光态）/ 彩色胶片（显影正片态）」**；内置 64 位感知哈希连拍去重、清晰度与高光溢出评星、**整卷 36 张光色统一**及 SAF 目录自动入卷 | 本地多线程并发 |
+| **50 MP 分块渲染与底片反转** | `1920×1408` 瓦片余弦羽化 + IIR 光晕外扩拼接，突破手机 GPU 128 MiB 单缓冲上限输出 **50 MP 4:4:4 JPEG**；内置 **C-41 彩色负片自动去橙罩反转**与黑白底片翻拍反转 | Vulkan 批量计算提交 |
+| **可选云端多模态导演精调** | 自带 OpenAI / Anthropic / Gemini 兼容密钥时，结合自然语言创作意图（如“雨夜霓虹港风”）微调全链路冲印与锚点局部遮挡加光（Dodge & Burn）蒙版 | 内存 `768 px` 缩放 · 剥离全部 EXIF |
 
 ## 样片
 
@@ -101,7 +111,7 @@ alpha v0.3.03 起，换风格或换胶片时，新效果像在显影液里一样
 
 **观片台**
 - 一次导入一卷，网格可切 2、3、4、6 列；长按拖动多选，打星、选中、淘汰。
-- 片条放在灯箱上看：光从齿孔和片边字里透出来。灯箱可以关掉，夜里看黑底。
+- 片条放在 5000K 灯箱上看，支持一键切换**「原胶片（C-41 橙罩底片透光态 / 黑白银盐底片态）」**与**「彩色胶片（显影正片态）」**；灯箱也可关掉在夜间黑底审片。
 - 按胶片和日期自动分卷，也可以手动装卷，或绑定相机目录自动入卷。支持 AI 连拍选片、整卷曝光色温统一、按组复制粘贴调整后批量导出；整卷可以导出为一张印样。
 
 **导出**

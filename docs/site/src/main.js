@@ -114,6 +114,55 @@ else {
   glc.addEventListener('pointerup', up); glc.addEventListener('pointercancel', up);
 }
 
+// ── 3.5 director: interactive 3-strip contact sheet & strength dial ─
+const dir = $('[data-director]');
+if (dir) {
+  const dImgs = $$('[data-director-img]', dir);
+  const dCards = $$('[data-strip]', dir);
+  const dAnchor = $('[data-director-anchor]', dir);
+  const dMeter = $('[data-director-meter]', dir);
+  const dRecipe = $('[data-director-recipe]', dir);
+  const dNote = $('[data-director-note]', dir);
+  const dRange = $('[data-director-range]', dir);
+  const dPct = $('[data-director-pct]', dir);
+  const zoneBars = $$('.zones span', dir);
+  const ZONES = [
+    [18, 28, 44, 68, 84, 96, 88, 64, 38, 16],
+    [26, 42, 60, 74, 82, 86, 62, 48, 72, 34],
+    [22, 36, 58, 82, 90, 94, 80, 68, 42, 20],
+  ];
+  let curStrip = 0;
+  const applyStrength = v => {
+    const k = v / 100;
+    const sat = curStrip === 2 ? 0 : (0.35 + 0.65 * k);
+    const con = 0.90 + 0.10 * k;
+    const bri = 1.02 - 0.02 * k;
+    dir.style.setProperty('--dir-filter', `saturate(${sat.toFixed(2)}) contrast(${con.toFixed(2)}) brightness(${bri.toFixed(2)})`);
+    if (dPct) dPct.textContent = `${v}%`;
+  };
+  const pickStrip = idx => {
+    curStrip = idx;
+    dImgs.forEach((im, j) => im.classList.toggle('is-on', j === idx));
+    dCards.forEach((c, j) => {
+      const on = j === idx;
+      c.classList.toggle('is-on', on);
+      c.setAttribute('aria-selected', String(on));
+    });
+    const card = dCards[idx];
+    if (card) {
+      if (dAnchor) dAnchor.textContent = card.dataset.anchor || '';
+      if (dMeter) dMeter.textContent = card.dataset.meter || '';
+      if (dRecipe) dRecipe.textContent = card.dataset.recipe || '';
+      if (dNote) dNote.textContent = card.dataset.note || '';
+    }
+    const zs = ZONES[idx] || ZONES[0];
+    zoneBars.forEach((b, j) => b.style.setProperty('--z', `${zs[j] || 30}%`));
+    if (dRange) applyStrength(+dRange.value);
+  };
+  dCards.forEach((c, idx) => c.addEventListener('click', () => pickStrip(idx)));
+  if (dRange) dRange.addEventListener('input', () => applyStrength(+dRange.value));
+}
+
 // ── 4 develop: neutral decode → print ───────────────────────
 const dev = $('[data-develop]');
 const devStage = $('[data-develop-stage]', dev);
@@ -216,7 +265,7 @@ const appTick = () => {
 };
 
 // ── reveal and count ───────────────────────────────────────
-$$('.proof__item, .more h2, .more__list li, .download__copy > *, .statement__sub').forEach((el, i, all) => {
+$$('.proof__item, .director__intro > *, .director__pillars li, .more h2, .more__list li, .download__copy > *, .statement__sub').forEach((el, i, all) => {
   el.classList.add('rv');
   const sib = [...el.parentElement.children].indexOf(el);
   el.style.setProperty('--d', `${Math.min(sib, 6) * 0.08}s`);

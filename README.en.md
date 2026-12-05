@@ -1,4 +1,4 @@
-<a href="https://dear-ded.github.io/Spektralab-X/"><img src="docs/images/readme-banner-en.jpg" width="100%" alt="Spektralab-X: film development simulation for Android. On the right, one RAW file as a neutral decode and printed on Kodak Portra 400"></a>
+<a href="https://dear-ded.github.io/Spektralab-X/"><img src="docs/images/readme-banner-en.jpg" width="100%" alt="Spektralab-X: spectral film darkroom and AI Director for Android. On the right, one RAW file as a neutral decode and printed on Kodak Ektar 100"></a>
 
 <p align="center">
   <a href="https://github.com/Dear-Ded/Spektralab-X/releases"><img alt="Latest release" src="https://img.shields.io/github/v/release/Dear-Ded/Spektralab-X?include_prereleases&sort=semver&style=flat-square&label=release&labelColor=1b1b1e&color=3a3a3f"></a>
@@ -17,12 +17,22 @@
   <a href="README.md">简体中文</a>
 </p>
 
-Spektralab-X is an unofficial Android port of [SpektraLab](https://github.com/JamesQiu2005/SpektraLab). It processes RAW and phone photos in the order a darkroom does: expose the negative, develop it, print it on paper, scan the print. Films and papers use the measured characteristic curves and spectral sensitivities from [spektrafilm](https://github.com/andreavolpato/spektrafilm). Everything runs on the phone's GPU; photos are not uploaded.
+Spektralab-X is an unofficial Android port and evolution of [SpektraLab](https://github.com/JamesQiu2005/SpektraLab). It processes camera RAWs and phone photos in physical darkroom order (negative exposure, development, optical enlargement onto paper, scanner readout) using measured spectral sensitivities and characteristic curves from [spektrafilm](https://github.com/andreavolpato/spektrafilm), paired with the dual-engine **Spektra AI Director**, **50 MP overlapped tiled rendering**, and **physical C-41/B&W negative scan inversion**.
 
-The app is free, with no ads, in-app purchases or analytics. By default its only network request checks this repository for new releases; if you configure your own API key in Spektra AI Director for optional cloud refinement, requests go only to your chosen endpoint (on-device Auto Printer Lights, 3-strip contact sheets, and reference film matching run 100 % offline).
+The app is free and open-source, with no ads, accounts, or analytics. On-device optical metering, 3-strip contact sheets, and 3D reference film matching run 100 % offline; network requests only check GitHub Releases or connect to your own endpoint if you opt into BYOK cloud multimodal refinement.
 
 > [!NOTE]
-> **This is an alpha.** On-device testing has only been done on a Xiaomi 13 Ultra; everything else comes from CI and cloud tests. Expect crashes, wrong colours or slow renders on some phones, and please [report them](#reporting-problems).
+> **Latest release: `alpha v0.4.00`.** Primary device testing has been conducted on a Xiaomi 13 Ultra alongside cloud GPU parity suites; please [report issues](#reporting-problems) encountered on other devices.
+
+## Highlights in alpha v0.4.00
+
+| Pillar | Capabilities | Execution |
+| :--- | :--- | :--- |
+| **On-Device Optical Brain** | Zone System (0–IX) metering, mired/tint cast diagnostics, and sky/face/subject spatial anchors drive **1-tap offline Auto Printer Lights** and a live **3-Strip Darkroom Contact Sheet** (`0%–150%` continuous strength interpolation) | 100 % Offline · `< 25 ms` |
+| **3D Reference Film Match** | Pick any reference photo; **3D Oklab 24-direction Sliced Optimal Transport** deconstructs its closest physical film/paper stock, Y/M printer lights, monotone curve, and split toning, exportable as `.spklook` | 100 % Offline · Zero upload |
+| **AI Light Table & Dual-Mode Lightbox** | Toggle the 5000K lightbox between **Original Negative (C-41 orange-mask backlit strip)** and **Colour Positive**; includes 64-bit `dHash` burst deduplication, sharpness/clipping star curation, **roll-wide continuity normalization**, and SAF watch-folder auto-import | On-device parallel workers |
+| **50 MP Tiled Export & Scan Inversion** | `1920×1408` raised-cosine tiled blending with outer IIR halation halos unlocks **50 MP 4:4:4 JPEG** on 128 MiB mobile GPUs; includes automatic **C-41 orange-mask negative scan inversion** | Batched Vulkan compute |
+| **Optional Cloud VLM Refinement** | Connect your own OpenAI, Anthropic, or Gemini key to steer full-pipeline recipes and anchor-bound Dodge & Burn masks from natural-language creative briefs | In-memory `768 px` EXIF-stripped WebP |
 
 ## Samples
 
@@ -101,7 +111,7 @@ Since alpha v0.3.03, a new style or film develops out of the old one as in the t
 
 **Light table**
 - Import a roll at a time; grid of 2, 3, 4 or 6 columns; long-press and drag to select; star, pick, reject.
-- The strip sits on a light box, light coming through the perforations and the edge print. Turn the box off for a black ground at night.
+- View strips on a 5000K light box with one-tap switching between **Original Negative (C-41 orange mask / B&W silver negative)** and **Colour Positive**, or switch the light box off at night.
 - Rolls are grouped by film and date automatically, loaded by hand, or auto-imported from a watched folder. Includes AI burst curation, roll-wide exposure/WB continuity normalization, group copy-paste, batch export, and contact-sheet export.
 
 **Export**

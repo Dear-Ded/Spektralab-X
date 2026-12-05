@@ -3,15 +3,15 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Spektralab-X · Android 胶片冲印</title>
-<meta name="description" content="Spektralab-X 用实测的胶片和相纸数据，在 Android 手机上按负片曝光、显影、放大、扫描的顺序冲印 RAW 和手机照片。免费，开源，照片不上传。">
+<title>Spektralab-X · Android 物理光谱胶片暗房与 AI 冲印导演</title>
+<meta name="description" content="Spektralab-X 用实测的胶片与相纸光谱数据，在 Android 手机上按曝光、显影、放大、扫描顺序冲印 RAW 与手机照片；内置端侧 AI 光谱暗房导演、参考图胶片反解仿色与 50 MP 分块极致渲染。免费，开源。">
 <meta name="theme-color" content="#050505">
 <meta name="color-scheme" content="dark">
 <link rel="icon" href="site/mark.svg" type="image/svg+xml">
 <link rel="canonical" href="https://dear-ded.github.io/Spektralab-X/">
 <meta property="og:type" content="website">
-<meta property="og:title" content="Spektralab-X · Android 胶片冲印">
-<meta property="og:description" content="用实测的胶片和相纸数据，在 Android 上冲印 RAW 和手机照片。">
+<meta property="og:title" content="Spektralab-X · Android 物理光谱胶片暗房与 AI 冲印导演">
+<meta property="og:description" content="实测光谱胶片与相纸冲印，内置端侧 AI 暗房导演、三联试条、参考图 3D 最优传输仿色与 50 MP 原图导出。">
 <meta property="og:url" content="https://dear-ded.github.io/Spektralab-X/">
 <meta property="og:image" content="https://dear-ded.github.io/Spektralab-X/images/social-preview.png">
 <meta name="twitter:card" content="summary_large_image">
@@ -31,6 +31,7 @@
   </a>
   <nav class="nav__links" aria-label="页面导航">
     <a href="#films">胶片</a>
+    <a href="#director">AI 导演</a>
     <a href="#develop">冲印</a>
     <a href="#halation">光晕</a>
     <a href="#app">应用</a>
@@ -49,11 +50,12 @@
   </div>
   <div class="hero__shade" aria-hidden="true"></div>
   <div class="hero__copy">
-    <p class="hero__kicker"><span class="spec-dot" aria-hidden="true"></span><span data-release-version>alpha v0.3.03</span> · Android 10+</p>
+    <p class="hero__kicker"><span class="spec-dot" aria-hidden="true"></span><span data-release-version>alpha v0.4.00</span> · Android 10+</p>
     <h1 class="hero__title">Spektralab-X</h1>
-    <p class="hero__line">把胶片暗房装进手机。</p>
+    <p class="hero__line">把物理胶片暗房与 AI 冲印师装进手机。</p>
     <div class="hero__cta">
-      <a class="btn btn--light" href="https://github.com/Dear-Ded/Spektralab-X/releases/download/v0.3.03-alpha/Spektralab-X-0.3.03-alpha-arm64-v8a.apk" data-apk-link>下载 APK<span class="btn__meta" data-apk-meta>37 MB</span></a>
+      <a class="btn btn--light" href="https://github.com/Dear-Ded/Spektralab-X/releases/download/v0.4.00-alpha/Spektralab-X-0.4.00-alpha-arm64-v8a.apk" data-apk-link>下载 APK<span class="btn__meta" data-apk-meta>37 MB</span></a>
+      <a class="btn btn--glass" href="#director">了解 AI 导演</a>
       <a class="btn btn--glass" href="https://github.com/Dear-Ded/Spektralab-X">GitHub</a>
     </div>
   </div>
@@ -64,7 +66,7 @@
 <!-- 2 · Statement -->
 <section class="statement" aria-label="简介">
   <p class="statement__text" data-words>不是滤镜。每张照片都要经过一卷胶片和一张相纸：曝光、显影、放大、扫描，用的是实测的光谱灵敏度和特性曲线。</p>
-  <p class="statement__sub">渲染引擎来自 <a href="https://github.com/JamesQiu2005/SpektraLab">SpektraLab</a>，胶片数据来自 <a href="https://github.com/andreavolpato/spektrafilm">spektrafilm</a>。全部在手机 GPU 上计算，照片不离开手机。</p>
+  <p class="statement__sub">渲染引擎来自 <a href="https://github.com/JamesQiu2005/SpektraLab">SpektraLab</a>，胶片数据来自 <a href="https://github.com/andreavolpato/spektrafilm">spektrafilm</a>。端侧 GPU 光谱计算、自动校色与参考图仿色全程离线完成，照片默认绝不离开手机。</p>
 </section>
 
 <!-- 3 · Six films, one RAW: a 35 mm strip in 3D -->
@@ -95,6 +97,111 @@
       <figure><img src="site/img/strip-dunes-trix400.webp" width="1200" height="800" alt="Kodak Tri-X 400" loading="lazy"><figcaption>Tri-X 400</figcaption></figure>
     </div>
   </div>
+</section>
+
+<!-- 3.5 · Spektra AI Director: dual-engine optical darkroom brain -->
+<section class="director" id="director" data-director aria-labelledby="director-h">
+  <div class="director__intro">
+    <h2 id="director-h">暗房里多了一位冲印导演。</h2>
+    <p>端侧光学引擎在 25 毫秒内完成亚当斯十区曝光测光、色偏诊断与天空、肤色、主体锚点识别，不联网即可直出三联暗房试条与自动滤色头配平；遇到心仪样片，还可直接逆向反解出物理胶片配方。</p>
+  </div>
+
+  <div class="director__bench">
+    <div class="director__stage">
+      <div class="director__frame">
+        <img class="director__img is-on" data-director-img="0" src="site/img/strip-dunes-portra400.webp" width="1200" height="800" alt="自然纪实试条：Kodak Portra 400 配 Supra Endura 相纸" loading="lazy" decoding="async">
+        <img class="director__img" data-director-img="1" src="site/img/strip-dunes-cinestill800t.webp" width="1200" height="800" alt="电影叙事试条：CineStill 800T 钨丝灯电影负片" loading="lazy" decoding="async">
+        <img class="director__img" data-director-img="2" src="site/img/strip-dunes-trix400.webp" width="1200" height="800" alt="大师银盐试条：Kodak Tri-X 400 黑白银盐" loading="lazy" decoding="async">
+        <div class="director__hud">
+          <span class="director__badge" data-director-anchor>天空锚点 · 压光 -0.35 EV</span>
+          <span class="director__badge" data-director-meter>动态范围 7.4 EV · 中灰 Zone V</span>
+        </div>
+      </div>
+
+      <div class="director__telemetry" aria-label="区域曝光制分布与试条浓度">
+        <div class="zones" role="img" aria-label="亚当斯十区曝光能量分布 Zone 0 至 IX">
+          <span style="--z:18%"><i>0</i></span>
+          <span style="--z:28%"><i>I</i></span>
+          <span style="--z:44%"><i>II</i></span>
+          <span style="--z:68%"><i>III</i></span>
+          <span style="--z:84%"><i>IV</i></span>
+          <span class="is-mid" style="--z:96%"><i>V</i></span>
+          <span style="--z:88%"><i>VI</i></span>
+          <span style="--z:64%"><i>VII</i></span>
+          <span style="--z:38%"><i>VIII</i></span>
+          <span style="--z:16%"><i>IX</i></span>
+        </div>
+        <div class="director__dial">
+          <label for="director-strength"><span>试条冲印浓度</span><b data-director-pct>100%</b></label>
+          <input id="director-strength" type="range" min="0" max="150" value="100" data-director-range>
+        </div>
+      </div>
+    </div>
+
+    <div class="director__rail">
+      <div class="director__strips" role="tablist" aria-label="三联暗房试条">
+        <button type="button" role="tab" aria-selected="true" class="strip-card is-on" data-strip="0"
+                data-anchor="天空锚点 · 压光 -0.35 EV" data-meter="动态范围 7.4 EV · 中灰 Zone V"
+                data-recipe="Kodak Portra 400 · Supra Endura · EV +0.2 · Y -4 CC · M +1 CC"
+                data-note="保留沙脊暖金与阴影层次，放大机轻微减黄稳住高光纯净度。">
+          <img src="site/img/strip-dunes-portra400.webp" width="240" height="160" alt="" loading="lazy">
+          <span class="strip-card__body">
+            <b>自然纪实</b>
+            <small>Portra 400 · Supra Endura</small>
+          </span>
+          <span class="strip-card__cc">Y-4 M+1</span>
+        </button>
+
+        <button type="button" role="tab" aria-selected="false" class="strip-card" data-strip="1"
+                data-anchor="高光轮廓 · 去防光晕红晕" data-meter="钨丝灯冷调 · 阴影分离 +12"
+                data-recipe="CineStill 800T · Endura Premier · EV -0.2 · Y +8 CC · 光晕 1.25"
+                data-note="压低天空照度拉开冷暖反差，释放无防光晕层特有的边缘暖红散射。">
+          <img src="site/img/strip-dunes-cinestill800t.webp" width="240" height="160" alt="" loading="lazy">
+          <span class="strip-card__body">
+            <b>电影叙事</b>
+            <small>CineStill 800T · 钨丝灯负片</small>
+          </span>
+          <span class="strip-card__cc">Y+8 H1.25</span>
+        </button>
+
+        <button type="button" role="tab" aria-selected="false" class="strip-card" data-strip="2"
+                data-anchor="沙纹质感 · 局部加光 +0.3 EV" data-meter="银盐反差 3 号滤片 · 颗粒 1.15"
+                data-recipe="Kodak Tri-X 400 · Ilford Multigrade · 黄色滤镜 W8 · 颗粒 1.15"
+                data-note="以经典银盐 S 曲线强化沙丘明暗交界线，暗部保留胶片银粒呼吸感。">
+          <img src="site/img/strip-dunes-trix400.webp" width="240" height="160" alt="" loading="lazy">
+          <span class="strip-card__body">
+            <b>大师银盐</b>
+            <small>Tri-X 400 · Multigrade</small>
+          </span>
+          <span class="strip-card__cc">B&amp;W #3</span>
+        </button>
+      </div>
+
+      <div class="director__readout" aria-live="polite">
+        <p class="director__recipe" data-director-recipe>Kodak Portra 400 · Supra Endura · EV +0.2 · Y -4 CC · M +1 CC</p>
+        <p class="director__note" data-director-note>保留沙脊暖金与阴影层次，放大机轻微减黄稳住高光纯净度。</p>
+      </div>
+    </div>
+  </div>
+
+  <ul class="director__pillars">
+    <li>
+      <b>一键离线自动校色</b>
+      端侧实时解算色温偏移与高光压缩，自动配平放大机黄、品红滤色头并生成锚点局部遮挡蒙版。
+    </li>
+    <li>
+      <b>参考图 3D 最优传输仿色</b>
+      任选一张样片，3D Oklab 24 方向切片最优传输自动反解最接近的胶片、相纸、曲线与冷暖分离，支持导出 <code>.spklook</code>。
+    </li>
+    <li>
+      <b>AI 选片与整卷光色统一</b>
+      观片台内置 64 位感知哈希连拍归并、清晰度与过曝评星筛选，一键将整卷 36 张的曝光与色温拉齐。
+    </li>
+    <li>
+      <b>可选云端多模态精调</b>
+      支持接入自有 OpenAI、Anthropic 或 Gemini 密钥按导演意图定制冲印；预览图内存缩放至 768 px 并剥离全部 EXIF。
+    </li>
+  </ul>
 </section>
 
 <!-- 4 · Neutral decode → print, full bleed -->
@@ -160,31 +267,31 @@
       <li data-app-step="0" class="is-on"><h3>选一种风格</h3><p>87 款，每款设定好胶片、相纸和效果。拖动强度就够了。</p></li>
       <li data-app-step="1"><h3>或者，自己冲</h3><p>胶卷、相纸、曝光、效果，按暗房的顺序一步步来。</p></li>
       <li data-app-step="2"><h3>细调</h3><p>横滑选项目，用相机一样的刻度微调。曲线、色轮、蒙版都在。</p></li>
-      <li data-app-step="3"><h3>一卷一卷地看</h3><p>片条放在灯箱上，按卷整理、打星、选片，把一张的调整贴给整卷。</p></li>
+      <li data-app-step="3"><h3>在灯箱上选片与看底片</h3><p>片条放在 5000K 灯箱上，一键切换「原胶片 C-41 橙罩底片」与「彩色胶片」，配合 AI 选片和整卷统一批量出片。</p></li>
     </ol>
   </div>
 </section>
 
 <!-- 7 · Proof -->
 <section class="proof" aria-label="数据">
-  <div class="proof__item"><p class="proof__n"><span data-count="87">87</span></p><p class="proof__l">款风格<br><span>负片、反转、电影、黑白</span></p></div>
-  <div class="proof__item"><p class="proof__n">0.016</p><p class="proof__l">与桌面版的最大平均色差 ΔE00<br><span>43 组逐像素对照，人眼约在 1.0 才可分辨</span></p></div>
-  <div class="proof__item"><p class="proof__n">0</p><p class="proof__l">张照片上传<br><span>无账号、无广告、无统计</span></p></div>
-  <p class="proof__fine">色差在云主机软件 GPU 上测得，尚未在 Adreno 手机上大规模验证。<a href="https://github.com/Dear-Ded/Spektralab-X/blob/main/docs/PARITY.md">方法与数据</a></p>
+  <div class="proof__item"><p class="proof__n"><span data-count="87">87</span></p><p class="proof__l">款内置风格<br><span>负片、反转、电影、黑白与器材配方</span></p></div>
+  <div class="proof__item"><p class="proof__n"><span data-count="50">50</span>MP</p><p class="proof__l">分块重叠原图渲染<br><span>突破 128 MiB 手机 GPU 单缓冲上限</span></p></div>
+  <div class="proof__item"><p class="proof__n">0.016</p><p class="proof__l">与桌面版的最大平均色差 ΔE00<br><span>43 组逐像素对照，默认离线零照片上传</span></p></div>
+  <p class="proof__fine">色差在云主机软件 GPU 上测得；无账号、无广告、无遥测统计。<a href="https://github.com/Dear-Ded/Spektralab-X/blob/main/docs/PARITY.md">方法与数据</a></p>
 </section>
 
 <!-- 8 · More -->
 <section class="more" aria-labelledby="more-h">
   <h2 id="more-h">还有</h2>
   <ul class="more__list">
-    <li><b>相机 RAW</b>DNG、CR3、NEF、ARW、RAF、RW2、ORF，LibRaw 解码</li>
-    <li><b>手机照片</b>JPEG、HEIC、PNG、WebP，Display P3 按 P3 处理</li>
-    <li><b>导出</b>JPEG、16-bit TIFF（四种色域，嵌入 ICC）、HEIF；极致渲染按原始分辨率输出 4:4:4</li>
-    <li><b>手感</b>拨盘、按键和开关按真实相机零件绘制；振动和快门声可分别关闭</li>
-    <li><b>片边与边框</b>135、半格、XPan、6×7，参数条识别 33 个品牌</li>
-    <li><b>导入预设</b>.cube、HaldCLUT、Lightroom 预设和富士配方</li>
-    <li><b>后台导出</b>边修边导，完成后显示格式、尺寸和大小</li>
-    <li><b>中文与 English</b>设置里随时切换</li>
+    <li><b>底片翻拍去橙罩</b>自动采样片基最低密度扣除 C-41 橙色色罩，支持黑白负片反转与长按原片对比</li>
+    <li><b>50 MP 极致渲染</b>1920×1408 瓦片余弦羽化与光晕外扩拼接，配五区毫秒级 1:1 局部放大镜</li>
+    <li><b>所见即所得色彩</b>默认启用 CAM16 预览色域一致映射与手机照片自动高光舒展（Auto-IDT）</li>
+    <li><b>相机 RAW 与新机</b>LibRaw 解码 DNG、CR3、ARW 6、NEF、RAF，已支持 R6 III、Z5 II、X-E5</li>
+    <li><b>片边与 33 款徽标</b>135、半格、XPan、6×7 齿孔片边与拍立得卡纸，参数条自动识别 33 个器材胶片标志</li>
+    <li><b>目录自动入卷</b>绑定相机或扫描文件夹后增量入卷，支持导出 16-bit TIFF、HEIF 与整卷印样</li>
+    <li><b>自由导入与导出</b>兼容 .spklook、.cube、HaldCLUT、Lightroom XMP 预设与富士胶片配方</li>
+    <li><b>实感暗房交互</b>真实胶片相机采样音效、显影液过渡动效、双指自由缩放构图，中英文随时切换</li>
   </ul>
 </section>
 
@@ -194,10 +301,10 @@
   <div class="download__copy">
     <h2>免费。开源。<br>今晚就冲一卷。</h2>
     <div class="hero__cta">
-      <a class="btn btn--light" href="https://github.com/Dear-Ded/Spektralab-X/releases/download/v0.3.03-alpha/Spektralab-X-0.3.03-alpha-arm64-v8a.apk" data-apk-link>下载 APK<span class="btn__meta" data-apk-meta>37 MB</span></a>
+      <a class="btn btn--light" href="https://github.com/Dear-Ded/Spektralab-X/releases/download/v0.4.00-alpha/Spektralab-X-0.4.00-alpha-arm64-v8a.apk" data-apk-link>下载 APK<span class="btn__meta" data-apk-meta>37 MB</span></a>
       <a class="btn btn--glass" href="https://github.com/Dear-Ded/Spektralab-X/releases">全部版本</a>
     </div>
-    <p class="download__meta"><span data-release-version>alpha v0.3.03</span> · <span data-release-date>2026-11-26</span> · arm64-v8a · Android 10+</p>
+    <p class="download__meta"><span data-release-version>alpha v0.4.00</span> · <span data-release-date>2026-12-05</span> · arm64-v8a · Android 10+</p>
     <p class="download__note">安装包只在 GitHub Releases 免费发布，每个版本附 <code>SHA256SUMS</code> 和构建溯源证明，<a href="https://github.com/Dear-Ded/Spektralab-X/blob/main/docs/VERIFY.md">校验方法</a>。现在是 Alpha 版，真机测试只做过小米 13 Ultra，<a href="https://github.com/Dear-Ded/Spektralab-X/blob/main/docs/DEVICES.md">其他机型</a>可能遇到问题，欢迎<a href="https://github.com/Dear-Ded/Spektralab-X/issues/new/choose">反馈</a>。</p>
   </div>
 </section>
