@@ -217,6 +217,18 @@ fun SettingsScreen(ui: UiState, vm: EditorViewModel, onClose: () -> Unit) {
                     ) { vm.setWideGamut(it) }
                 },
                 {
+                    SettingRow(
+                        tr("预览色域与导出一致（CAM16）"), ui.wysiwygGamut, true,
+                        note = tr("开启后预览使用与导出文件相同的 CAM16 色域压缩，高饱和色彩所见即所得。"),
+                    ) { vm.setWysiwygGamut(it) }
+                },
+                {
+                    SettingRow(
+                        tr("手机照片自动高光舒展（Auto-IDT）"), ui.autoIdt, ui.highlightStops == 0f,
+                        note = tr("识别手机拍摄的普通照片并自动舒展 0.5 档高光肩部；手动高光恢复开启时以手动档位为准。"),
+                    ) { vm.setAutoIdt(it) }
+                },
+                {
                     ChoiceRow(
                         tr("手机照片高光恢复"),
                         tr("展开手机照片中灰以上的高光，结果更亮更浓，和桌面版不同。"),
@@ -274,6 +286,16 @@ fun SettingsScreen(ui: UiState, vm: EditorViewModel, onClose: () -> Unit) {
             SettingsGroup(tr("关于与诊断"), listOf<@Composable () -> Unit>(
                 { InfoRow(tr("设备"), ui.deviceSummary.ifEmpty { "—" }) },
                 { InfoRow(tr("引擎"), ui.engineSummary.ifEmpty { "—" }) },
+                {
+                    var vkBatch by remember { mutableStateOf(prefs.getBoolean(EngineHost.VK_BATCH_KEY, true)) }
+                    SettingRow(
+                        tr("Vulkan 批量计算提交"), vkBatch, true,
+                        note = tr("合并多次 GPU 计算指令以降低驱动同步开销；切换后下次启动生效。"),
+                    ) {
+                        vkBatch = it
+                        prefs.edit().putBoolean(EngineHost.VK_BATCH_KEY, it).apply()
+                    }
+                },
                 {
                     ActionRow(tr("性能测试"), tr("测量本机的预览、切换风格、导出速度，给出工作尺寸建议。")) {
                         vm.startBenchmark()

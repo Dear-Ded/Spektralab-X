@@ -649,6 +649,76 @@ data class Edit(
             }
         }
 
+        /** Largest source crop fraction `(maxW, maxH)` matching [aspect] (`0.0` = full source). */
+        fun maxCropBox(w: Int, h: Int, quarterTurns: Int, aspect: Double): Pair<Double, Double> {
+            if (aspect <= 0.0 || w <= 0 || h <= 0) return 1.0 to 1.0
+            val turns = ((quarterTurns % 4) + 4) % 4
+            val a = if (turns % 2 == 1) 1.0 / aspect else aspect
+            val src = w.toDouble() / h
+            return if (src > a) (a / src) to 1.0 else 1.0 to (src / a)
+        }
+
+        /** Current crop zoom (`1.0..4.0`) relative to [maxCropBox]. */
+        fun cropZoom(edit: Edit, w: Int, h: Int): Double {
+            if (w <= 0 || h <= 0) return 1.0
+            val (mw, mh) = maxCropBox(w, h, edit.quarterTurns, edit.cropAspect)
+            val zx = mw / edit.cropW.coerceAtLeast(1e-4)
+            val zy = mh / edit.cropH.coerceAtLeast(1e-4)
+            return minOf(zx, zy).let { if (it.isFinite()) it.coerceIn(1.0, 4.0) else 1.0 }
+        }
+
+        /** Current normalized crop pan `(-1..1, -1..1)` in output display orientation. */
+        fun cropPan(edit: Edit, w: Int, h: Int): Pair<Double, Double> {
+            if (w <= 0 || h <= 0) return 0.0 to 0.0
+            val sx = (1.0 - edit.cropW).coerceAtLeast(0.0)
+            val sy = (1.0 - edit.cropH).coerceAtLeast(0.0)
+            val psx = if (sx < 1e-6) 0.0 else ((2.0 * edit.cropX / sx) - 1.0).coerceIn(-1.0, 1.0)
+            val psy = if (sy < 1e-6) 0.0 else ((2.0 * edit.cropY / sy) - 1.0).coerceIn(-1.0, 1.0)
+            val turns = ((edit.quarterTurns % 4) + 4) % 4
+            val (rx, ry) = when (turns) {
+                1 -> -psy to psx
+                2 -> -psx to -psy
+                3 -> psy to -psx
+                else -> psx to psy
+            }
+            return (if (edit.flipH) -rx else rx) to ry
+        }
+
+        /**
+         * Positioned & zoomed crop: places a `1.0x..4.0x` zoomed crop window at
+         * display-oriented normalized pan `([panOutX], [panOutY])` in `[-1, 1]^2`.
+         */
+        fun positionedCrop(
+            edit: Edit,
+            w: Int,
+            h: Int,
+            aspect: Double = edit.cropAspect,
+            zoom: Double = 1.0,
+            panOutX: Double = 0.0,
+            panOutY: Double = 0.0,
+        ): Edit {
+            if (w <= 0 || h <= 0) return edit
+            val z = if (zoom.isFinite()) zoom.coerceIn(1.0, 4.0) else 1.0
+            val px = if (panOutX.isFinite()) panOutX.coerceIn(-1.0, 1.0) else 0.0
+            val py = if (panOutY.isFinite()) panOutY.coerceIn(-1.0, 1.0) else 0.0
+            val (mw, mh) = maxCropBox(w, h, edit.quarterTurns, aspect)
+            val cw = (mw / z).coerceIn(1e-3, 1.0)
+            val ch = (mh / z).coerceIn(1e-3, 1.0)
+            val ux = if (edit.flipH) -px else px
+            val turns = ((edit.quarterTurns % 4) + 4) % 4
+            val (srcPanX, srcPanY) = when (turns) {
+                1 -> py to -ux
+                2 -> -ux to -py
+                3 -> -py to ux
+                else -> ux to py
+            }
+            val sx = (1.0 - cw).coerceAtLeast(0.0)
+            val sy = (1.0 - ch).coerceAtLeast(0.0)
+            val cx = ((srcPanX + 1.0) * 0.5 * sx).coerceIn(0.0, sx)
+            val cy = ((srcPanY + 1.0) * 0.5 * sy).coerceIn(0.0, sy)
+            return edit.copy(cropAspect = aspect, cropX = cx, cropY = cy, cropW = cw, cropH = ch)
+        }
+
         /**
          * LibRaw decodes to linear ProPhoto ("ProPhoto RGB", linear), and gallery
          * photos are converted to it natively before the engine (openBitmap), as

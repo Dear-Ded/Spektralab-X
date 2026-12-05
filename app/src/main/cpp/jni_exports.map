@@ -3,6 +3,7 @@
  * engine -- stays local, so --gc-sections can drop what nothing calls. */
 {
   global:
+    JNI_OnLoad;
     Java_com_dearded_spektralab_NativeEngine_*;
   local:
     *;

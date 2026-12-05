@@ -363,14 +363,16 @@ fun EditorScreen(vm: EditorViewModel, preview: suspend (Edit) -> android.graphic
             val landscape = maxWidth > boxHeight
             if (landscape) {
                 Row(Modifier.fillMaxSize()) {
-                    Preview(ui, Modifier.weight(1f).fillMaxHeight().onGloballyPositioned { photoBounds = it.boundsInWindow() }, onDetail = vm::loadDetail, onOpen = { openMenu = true },
-                        onLightTable = onLightTable, chrome = barsShown, onToggleChrome = toggleChrome, sliderDragging = { dragging })
+                    Preview(ui, Modifier.weight(1f).fillMaxHeight().onGloballyPositioned { photoBounds = it.boundsInWindow() }, onDetail = { vm.loadDetail() }, onOpen = { openMenu = true },
+                        onLightTable = onLightTable, chrome = barsShown, onToggleChrome = toggleChrome, sliderDragging = { dragging },
+                        cropMode = nav.tab == 4, onCropEdit = vm::update, onCropInteracting = vm::setInteracting)
                     if (ui.hasImage) Controls(ui, vm, saveButton, true, {}, Modifier.width(360.dp).fillMaxHeight().chrome(showChrome), preview)
                 }
             } else {
                 Column(Modifier.fillMaxSize()) {
-                    Preview(ui, Modifier.weight(1f).fillMaxWidth().onGloballyPositioned { photoBounds = it.boundsInWindow() }, onDetail = vm::loadDetail, onOpen = { openMenu = true },
-                        onLightTable = onLightTable, chrome = barsShown, onToggleChrome = toggleChrome, sliderDragging = { dragging })
+                    Preview(ui, Modifier.weight(1f).fillMaxWidth().onGloballyPositioned { photoBounds = it.boundsInWindow() }, onDetail = { vm.loadDetail() }, onOpen = { openMenu = true },
+                        onLightTable = onLightTable, chrome = barsShown, onToggleChrome = toggleChrome, sliderDragging = { dragging },
+                        cropMode = nav.tab == 4, onCropEdit = vm::update, onCropInteracting = vm::setInteracting)
                     // shots_review_1 P1: the empty page is the whole screen.
                     if (!ui.hasImage) return@Column
                     // The handle follows the finger 1:1; on release the panel springs to the
@@ -540,9 +542,24 @@ fun EditorScreen(vm: EditorViewModel, preview: suspend (Edit) -> android.graphic
     if (ui.showQueue) QueueSheet(jobs, vm::cancelJob, vm::retryJob, vm::clearFinishedJobs) { vm.showQueue(false) }
     ui.detail?.let {
         val target = ui.detailTarget
-        DetailViewer(it, vm::closeDetail,
-            title = if (target == null) "1:1" else tr("JPEG 颜色预览 · {0}", target),
-            note = if (target == null) null else tr("预览尺寸；不含纸框和 JPEG 压缩"))
+        val region = ui.detailRegion
+        DetailViewer(
+            bitmap = it,
+            onClose = vm::closeDetail,
+            title = when {
+                target != null -> tr("JPEG 颜色预览 · {0}", target)
+                region != null -> tr("1:1 局部放大")
+                else -> "1:1"
+            },
+            note = when {
+                target != null -> tr("预览尺寸；不含纸框和 JPEG 压缩")
+                region != null -> tr("物理微米等比局部渲染；点底部方位切换区域")
+                else -> null
+            },
+            region = region,
+            loading = ui.loadingDetail,
+            onSelectRegion = if (region != null) { cx, cy -> vm.loadDetail(cx, cy) } else null,
+        )
     }
     UpdateDialog()
 }
@@ -553,6 +570,9 @@ private fun Preview(
     onLightTable: () -> Unit = {}, chrome: Boolean = true, onToggleChrome: () -> Unit = {},
     /** True while a dial is under the finger or still turning: its renders swap in, never cross. */
     sliderDragging: () -> Boolean = { false },
+    cropMode: Boolean = false,
+    onCropEdit: (Edit) -> Unit = {},
+    onCropInteracting: (Boolean) -> Unit = {},
 ) {
     val toggle by androidx.compose.runtime.rememberUpdatedState(onToggleChrome)
     var scale by remember(ui.source) { mutableFloatStateOf(1f) }
@@ -675,7 +695,15 @@ private fun Preview(
                 } else {
                     FramedImage(bitmap, frame, caption, showFrameDecoration, Modifier.fillMaxSize(), imageVersion = version)
                 }
-                if (!holding) MaskOverlay(ui, Modifier.fillMaxSize())   // edit-effects: mask handles and brush (MaskPanel.kt)
+                if (!holding && cropMode) {
+                    CropGuideOverlay(
+                        ui = ui,
+                        modifier = Modifier.fillMaxSize(),
+                        onEdit = onCropEdit,
+                        onInteracting = onCropInteracting,
+                    )
+                }
+                if (!holding && !cropMode) MaskOverlay(ui, Modifier.fillMaxSize())   // edit-effects: mask handles and brush (MaskPanel.kt)
             }
         } else if (ui.ready && !ui.hasImage) {
             Aura(Modifier.matchParentSize(), strength = 0.8f)
@@ -1313,15 +1341,18 @@ private fun Controls(
                         }
                         }
                         else -> {
-                            PanelHeader(
-                                title = tr("裁剪"),
-                                summary = listOfNotNull(
-                                    ASPECTS.firstOrNull { kotlin.math.abs(e.cropAspect - it.second) < 1e-3 }?.first ?: tr("自定"),
-                                    if (e.quarterTurns % 4 != 0) tr("转 {0}°", e.quarterTurns % 4 * 90) else null,
-                                    if (e.flipH) tr("翻转") else null,
-                                ).joinToString(" · "),
-                            )
                         val src = ui.source
+                        val curZoom = if (src != null) Edit.cropZoom(e, src.width, src.height) else 1.0
+                        val (curPanX, curPanY) = if (src != null) Edit.cropPan(e, src.width, src.height) else (0.0 to 0.0)
+                        PanelHeader(
+                            title = tr("裁剪"),
+                            summary = listOfNotNull(
+                                ASPECTS.firstOrNull { kotlin.math.abs(e.cropAspect - it.second) < 1e-3 }?.first ?: tr("自定"),
+                                if (curZoom > 1.01) String.format(Locale.ROOT, "%.2f×", curZoom) else null,
+                                if (e.quarterTurns % 4 != 0) tr("转 {0}°", e.quarterTurns % 4 * 90) else null,
+                                if (e.flipH) tr("翻转") else null,
+                            ).joinToString(" · "),
+                        )
                         // With the film edge on, the crop must stay the gate's shape in the new orientation.
                         fun reframe(next: Edit): Edit {
                             if (src == null) return next
@@ -1329,7 +1360,9 @@ private fun Controls(
                                 Edit.withFilmEdge(next.copy(cropX = 0.0, cropY = 0.0, cropW = 1.0, cropH = 1.0),
                                     src.width, src.height, on = true)
                             } else {
-                                Edit.centredCrop(next, src.width, src.height, next.cropAspect)
+                                val z = Edit.cropZoom(e, src.width, src.height)
+                                val (px, py) = Edit.cropPan(e, src.width, src.height)
+                                Edit.positionedCrop(next, src.width, src.height, next.cropAspect, z, px, py)
                             }
                             return cropped.withCropMasksFrom(e, src.width, src.height)
                         }
@@ -1361,6 +1394,43 @@ private fun Controls(
                             }
                         }
                         if (e.filmEdge) Hint(tr("胶片边框打开时，比例跟着片门走；关掉边框才能选。"))
+                        if (src != null && !e.filmEdge) {
+                            GroupLabel(tr("裁剪构图"))
+                            Hint(tr("可在上方照片直接双指缩放与单指拖动构图，或用下方滑杆精调。"))
+                            LabeledSlider(
+                                tr("裁剪缩放"), curZoom, 1.0, 4.0, 1.0, enabled, "%.2f×",
+                                onDrag = vm::setInteracting,
+                            ) { z ->
+                                val next = Edit.positionedCrop(e, src.width, src.height, e.cropAspect, z, curPanX, curPanY)
+                                    .withCropMasksFrom(e, src.width, src.height)
+                                vm.update(next)
+                            }
+                            val (maxW, maxH) = Edit.maxCropBox(src.width, src.height, e.quarterTurns, e.cropAspect)
+                            val turns = ((e.quarterTurns % 4) + 4) % 4
+                            val canPanX = (if (turns % 2 == 1) maxH / curZoom else maxW / curZoom) < 0.999
+                            val canPanY = (if (turns % 2 == 1) maxW / curZoom else maxH / curZoom) < 0.999
+                            LabeledSlider(
+                                tr("水平构图"), curPanX * 100.0, -100.0, 100.0, 0.0, enabled && canPanX, "%+.0f%%",
+                                onDrag = vm::setInteracting,
+                            ) { px ->
+                                val next = Edit.positionedCrop(e, src.width, src.height, e.cropAspect, curZoom, px / 100.0, curPanY)
+                                    .withCropMasksFrom(e, src.width, src.height)
+                                vm.update(next)
+                            }
+                            LabeledSlider(
+                                tr("垂直构图"), curPanY * 100.0, -100.0, 100.0, 0.0, enabled && canPanY, "%+.0f%%",
+                                onDrag = vm::setInteracting,
+                            ) { py ->
+                                val next = Edit.positionedCrop(e, src.width, src.height, e.cropAspect, curZoom, curPanX, py / 100.0)
+                                    .withCropMasksFrom(e, src.width, src.height)
+                                vm.update(next)
+                            }
+                            if (curZoom > 1.005 || kotlin.math.abs(curPanX) > 0.01 || kotlin.math.abs(curPanY) > 0.01) {
+                                QuietButton(tr("居中复位裁剪"), enabled = enabled) {
+                                    vm.update(Edit.centredCrop(e, src.width, src.height, e.cropAspect).withCropMasksFrom(e, src.width, src.height))
+                                }
+                            }
+                        }
                         GroupLabel(tr("方向"))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             TonalButton(tr("向左转 90°"), enabled = enabled, modifier = Modifier.weight(1f)) { vm.update(reframe(e.turned(3))) }
@@ -1383,7 +1453,7 @@ private fun Controls(
                     e.printExposure != 1.0 || e.yShift != 0.0 || e.mShift != 0.0,
                 e.look != Look.NEUTRAL,
                 e.borderId != "none" || e.filmEdge || e.frame.perf != null || e.dateImprint,
-                e.cropAspect != 0.0 || e.quarterTurns % 4 != 0 || e.flipH,
+                e.cropAspect != 0.0 || e.cropW < 0.999 || e.cropH < 0.999 || e.quarterTurns % 4 != 0 || e.flipH,
             )
             CategoryBar(selected = tab, enabled = true, trailing = save, edited = entryEdited) { i ->
                 if (i == tab) onOpen(!open) else { tab = i; onOpen(true) }
@@ -1558,21 +1628,22 @@ private fun PresetRow(ui: UiState, vm: EditorViewModel, enabled: Boolean) {
     var naming by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(Unit) { vm.loadPresets() }
-    // shots_review_1 P2: saving is 我的 → + 存为风格 now; presets made before stay reachable here.
-    if (ui.presets.isEmpty()) return
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-        Box {
-            TonalButton(tr("套用旧预设（{0}）", ui.presets.size),
-                enabled = enabled && ui.presets.isNotEmpty()) { menu = true }
-            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                for (p in ui.presets) {
-                    DropdownMenuItem(
-                        text = { Text(p.name) },
-                        onClick = { menu = false; vm.applyPreset(p) },
-                        trailingIcon = {
-                            TextButton(onClick = { menu = false; deleting = p.name }) { Text(tr("删除")) }
-                        },
-                    )
+        TonalButton(tr("+ 存为预设"), enabled = enabled) { naming = true }
+        if (ui.presets.isNotEmpty()) {
+            Box {
+                TonalButton(tr("套用旧预设（{0}）", ui.presets.size),
+                    enabled = enabled) { menu = true }
+                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                    for (p in ui.presets) {
+                        DropdownMenuItem(
+                            text = { Text(p.name) },
+                            onClick = { menu = false; vm.applyPreset(p) },
+                            trailingIcon = {
+                                TextButton(onClick = { menu = false; deleting = p.name }) { Text(tr("删除")) }
+                            },
+                        )
+                    }
                 }
             }
         }
@@ -1696,5 +1767,101 @@ private fun borderPhoto(ui: UiState): androidx.compose.ui.graphics.ImageBitmap? 
             val h = (w * img.height / img.width.toFloat()).roundToInt().coerceAtLeast(1)
             android.graphics.Bitmap.createScaledBitmap(img, w, h, true).asImageBitmap()
         }
+    }
+}
+
+@Composable
+private fun CropGuideOverlay(
+    ui: UiState,
+    modifier: Modifier,
+    onEdit: (Edit) -> Unit,
+    onInteracting: (Boolean) -> Unit,
+) {
+    val img = ui.image ?: return
+    val src = ui.source ?: return
+    val editState by androidx.compose.runtime.rememberUpdatedState(ui.edit)
+    val srcState by androidx.compose.runtime.rememberUpdatedState(src)
+    val commit by androidx.compose.runtime.rememberUpdatedState(onEdit)
+    val interact by androidx.compose.runtime.rememberUpdatedState(onInteracting)
+
+    androidx.compose.foundation.Canvas(
+        modifier.pointerInput(src.width, src.height, ui.edit.filmEdge) {
+            if (ui.edit.filmEdge) return@pointerInput
+            awaitPointerEventScope {
+                while (true) {
+                    val first = awaitPointerEvent()
+                    if (first.changes.none { it.pressed }) continue
+                    interact(true)
+                    try {
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val pressed = event.changes.filter { it.pressed }
+                            if (pressed.isEmpty()) break
+                            val cur = editState
+                            val s = srcState
+                            var z = Edit.cropZoom(cur, s.width, s.height)
+                            var (px, py) = Edit.cropPan(cur, s.width, s.height)
+                            if (pressed.size >= 2) {
+                                val p0 = pressed[0].position
+                                val p1 = pressed[1].position
+                                val prev0 = pressed[0].previousPosition
+                                val prev1 = pressed[1].previousPosition
+                                val distNow = (p0 - p1).getDistance()
+                                val distPrev = (prev0 - prev1).getDistance()
+                                if (distPrev > 8f && distNow > 8f) {
+                                    z = (z * (distNow / distPrev).toDouble()).coerceIn(1.0, 4.0)
+                                }
+                                val cNow = (p0 + p1) * 0.5f
+                                val cPrev = (prev0 + prev1) * 0.5f
+                                val delta = cNow - cPrev
+                                px = (px - delta.x * 2.2 / size.width.coerceAtLeast(1)).coerceIn(-1.0, 1.0)
+                                py = (py - delta.y * 2.2 / size.height.coerceAtLeast(1)).coerceIn(-1.0, 1.0)
+                            } else {
+                                val ch = pressed[0]
+                                val delta = ch.position - ch.previousPosition
+                                if (delta.getDistance() > 0.5f) {
+                                    px = (px - delta.x * 2.2 / size.width.coerceAtLeast(1)).coerceIn(-1.0, 1.0)
+                                    py = (py - delta.y * 2.2 / size.height.coerceAtLeast(1)).coerceIn(-1.0, 1.0)
+                                }
+                            }
+                            pressed.forEach { it.consume() }
+                            val next = Edit.positionedCrop(cur, s.width, s.height, cur.cropAspect, z, px, py)
+                                .withCropMasksFrom(cur, s.width, s.height)
+                            if (next != cur) commit(next)
+                        }
+                    } finally {
+                        interact(false)
+                    }
+                }
+            }
+        }
+    ) {
+        val box = androidx.compose.ui.geometry.Rect(0f, 0f, size.width, size.height)
+        val rect = fitted(box, img.width, img.height)
+        val ruleColor = Color.White.copy(alpha = 0.36f)
+        val stroke = 1.dp.toPx()
+        for (i in 1..2) {
+            val x = rect.left + rect.width * (i / 3f)
+            val y = rect.top + rect.height * (i / 3f)
+            drawLine(ruleColor, Offset(x, rect.top), Offset(x, rect.bottom), strokeWidth = stroke)
+            drawLine(ruleColor, Offset(rect.left, y), Offset(rect.right, y), strokeWidth = stroke)
+        }
+        drawRect(
+            color = Color.White.copy(alpha = 0.72f),
+            topLeft = rect.topLeft,
+            size = rect.size,
+            style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.5.dp.toPx()),
+        )
+        val arm = minOf(20.dp.toPx(), rect.width * 0.12f, rect.height * 0.12f)
+        val thick = 2.8.dp.toPx()
+        val accent = Palette.Accent
+        drawLine(accent, rect.topLeft, Offset(rect.left + arm, rect.top), thick)
+        drawLine(accent, rect.topLeft, Offset(rect.left, rect.top + arm), thick)
+        drawLine(accent, rect.topRight, Offset(rect.right - arm, rect.top), thick)
+        drawLine(accent, rect.topRight, Offset(rect.right, rect.top + arm), thick)
+        drawLine(accent, rect.bottomLeft, Offset(rect.left + arm, rect.bottom), thick)
+        drawLine(accent, rect.bottomLeft, Offset(rect.left, rect.bottom - arm), thick)
+        drawLine(accent, rect.bottomRight, Offset(rect.right - arm, rect.bottom), thick)
+        drawLine(accent, rect.bottomRight, Offset(rect.right, rect.bottom - arm), thick)
     }
 }

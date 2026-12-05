@@ -71,6 +71,10 @@ data class UiState(
     val wideGamut: Boolean = true,
     /** Highlight recovery for phone photos without a gain map, in stops (0 = off). */
     val highlightStops: Float = 0f,
+    /** Preview uses the same CAM16 chroma mapping as file exports (WYSIWYG). */
+    val wysiwygGamut: Boolean = true,
+    /** Automatically expands 0.5 stops of highlight shoulder on smartphone SDR photos. */
+    val autoIdt: Boolean = true,
     val maxPixels: Long = 0,
     val deviceSummary: String = "",
     val engineSummary: String = "",
@@ -87,6 +91,8 @@ data class UiState(
     val detail: Bitmap? = null,
     /** Non-null for a preview-size JPEG color inspection, in this file target. */
     val detailTarget: String? = null,
+    /** Normalized `(cx, cy)` when 1:1 Loupe ROI mode is active (>16 MP or explicit Loupe). */
+    val detailRegion: Pair<Float, Float>? = null,
     val loadingDetail: Boolean = false,
     /** The film and paper a new photo starts on; "" = the last photo's (remembered). */
     val defaultFilm: String = "",
@@ -106,6 +112,8 @@ class EditorViewModel internal constructor(private val app: Application, startEn
     private val _ui = MutableStateFlow(UiState(workingEdge = prefs.getInt("working_edge", 4096),
         wideGamut = prefs.getBoolean("wide_gamut", true),
         highlightStops = prefs.getFloat("highlight_stops_v2", 0f),
+        wysiwygGamut = prefs.getBoolean("wysiwyg_gamut", true),
+        autoIdt = prefs.getBoolean("auto_idt", true),
         defaultFilm = prefs.getString("default_film", "").orEmpty(),
         defaultPaper = prefs.getString("default_paper", "").orEmpty(),
         newPhotoMode = newPhotoMode(prefs)))
@@ -409,7 +417,15 @@ class EditorViewModel internal constructor(private val app: Application, startEn
                     withContext(EngineThread.dispatcher) {
                         val input = photo!!
                         photo = null // openPhotoSession owns and recycles it, including on failure.
-                        val opened = openPhotoSession(engine, input, _ui.value.highlightStops) { space, linear ->
+                        val effectiveStops = SourceLoader.suggestAutoHighlightStops(
+                            exifMake = nextExif.make,
+                            exifModel = nextExif.model,
+                            isRaw = false,
+                            hasGainmap = input.hdr,
+                            userHighlightStops = _ui.value.highlightStops,
+                            autoIdtEnabled = _ui.value.autoIdt,
+                        )
+                        val opened = openPhotoSession(engine, input, effectiveStops) { space, linear ->
                             Edit.openingParams(look, inputSpace = space, linear = linear).toString()
                         }
                         val h = opened.handle
@@ -423,9 +439,10 @@ class EditorViewModel internal constructor(private val app: Application, startEn
                 }
             }
             val displaySpace = DisplayColor.space
+            val wysiwyg = _ui.value.wysiwygGamut
             val (edit, info, before) = withContext(EngineThread.dispatcher) {
                 // The screen's space: Display P3 when the window is wide-gamut.
-                if (!NativeEngine.setOutput(handle, displaySpace, false))
+                if (!NativeEngine.setOutput(handle, displaySpace, wysiwyg))
                     throw EngineException("display transform: ${NativeEngine.lastError()}")
                 val params = NativeEngine.getParams(handle)?.let(::JSONObject) ?: JSONObject()
                 val edit = Edit.fromParams(params, look)
@@ -838,24 +855,23 @@ class EditorViewModel internal constructor(private val app: Application, startEn
     }
 
     /**
-     * Renders the full working size once for 1:1 viewing. Refused above
-     * kMaxDetailPixels, where the ARGB bitmap alone would pass ~64 MB.
+     * Renders 1:1 viewing: full working size below [kMaxDetailPixels], or a fast
+     * physical-micron-equivalent 1:1 Loupe ROI above [kMaxDetailPixels] so 24-50 MP
+     * frames inspect 1:1 grain and halation in ~30 ms without 160 MB Bitmaps.
      */
-    fun loadDetail() = loadInspection(null)
+    fun loadDetail(centerX: Float = 0.5f, centerY: Float = 0.5f) = loadInspection(null, centerX, centerY)
 
     fun loadExportProof(target: String) {
         require(target == "sRGB" || target == "Display P3")
-        loadInspection(target)
+        loadInspection(target, 0.5f, 0.5f)
     }
 
-    private fun loadInspection(target: String?) {
+    private fun loadInspection(target: String?, centerX: Float = 0.5f, centerY: Float = 0.5f) {
         val state = _ui.value
         val src = state.source ?: return
-        if (advisorOwnsPreview || state.loadingDetail || state.detail != null || state.exporting || state.busy != null) return
-        if (target == null && src.width.toLong() * src.height > kMaxDetailPixels) {
-            _ui.update { it.copy(message = tr("工作尺寸超过 1600 万像素，1:1 查看已关闭；导出不受影响")) }
-            return
-        }
+        val useRegion = target == null && src.width.toLong() * src.height > kMaxDetailPixels
+        if (advisorOwnsPreview || state.loadingDetail || state.exporting || state.busy != null) return
+        if (!useRegion && state.detail != null) return
         clearOverride(render = true)
         val edit = state.edit
         val intent = previewPublication.intent()
@@ -874,8 +890,11 @@ class EditorViewModel internal constructor(private val app: Application, startEn
                         if (target == null) "full" else "preview", target ?: sessionOutput)
                     inFlightTier = "detail"
                     try {
-                        val rendered = if (target == null) NativeEngine.renderBitmap(session, "full")
-                            else NativeEngine.renderProofBitmap(session, "preview", target)
+                        val rendered = when {
+                            useRegion -> NativeEngine.renderRegionBitmapV1(session, centerX, centerY, 1280)
+                            target == null -> NativeEngine.renderBitmap(session, "full")
+                            else -> NativeEngine.renderProofBitmap(session, "preview", target)
+                        }
                         if (rendered == null) {
                             if (NativeEngine.lastWasCancelled()) return@withContext null
                             throw EngineException(tr("渲染失败：{0}", NativeEngine.lastError()))
@@ -893,8 +912,16 @@ class EditorViewModel internal constructor(private val app: Application, startEn
                 }
                 if (bitmap != null) {
                     if (current()) {
-                        _ui.update { it.copy(detail = bitmap, detailTarget = target) }
-                        log("${if (target == null) "detail" else "color preview $target"} ${bitmap.width}x${bitmap.height}")
+                        val prev = _ui.value.detail
+                        _ui.update {
+                            it.copy(
+                                detail = bitmap,
+                                detailTarget = target,
+                                detailRegion = if (useRegion) (centerX.coerceIn(0f, 1f) to centerY.coerceIn(0f, 1f)) else null,
+                            )
+                        }
+                        if (prev != null && prev !== bitmap) prev.recycle()
+                        log("${if (useRegion) "detail-loupe" else if (target == null) "detail" else "color preview $target"} ${bitmap.width}x${bitmap.height}")
                     } else bitmap.recycle()
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
@@ -914,7 +941,7 @@ class EditorViewModel internal constructor(private val app: Application, startEn
         synchronized(cancelLock) {
             if (inFlightTier == "detail" && session != 0L) NativeEngine.cancel(session)
         }
-        _ui.update { it.copy(detail = null, detailTarget = null, loadingDetail = false) }
+        _ui.update { it.copy(detail = null, detailTarget = null, detailRegion = null, loadingDetail = false) }
     }
 
     fun closeDetail() = invalidateDetail()
@@ -1022,7 +1049,7 @@ class EditorViewModel internal constructor(private val app: Application, startEn
                     val card = NativeEngine.openPreviewV1(session, params)
                     if (card == 0L) return@withContext
                     try {
-                        if (!NativeEngine.setOutput(card, key.output, false)) return@withContext
+                        if (!NativeEngine.setOutput(card, key.output, _ui.value.wysiwygGamut)) return@withContext
                         UserLibrary.get(app).applyLut(card, key.edit.look, null)
                         if (!NativeEngine.setLook(card, if (key.edit.look.neutral) null else key.edit.look.values())) return@withContext
                         output = NativeEngine.renderBitmap(card, "full")
@@ -1403,12 +1430,16 @@ class EditorViewModel internal constructor(private val app: Application, startEn
         val sw = src.sourceWidth.takeIf { it > 0 } ?: src.width
         val sh = src.sourceHeight.takeIf { it > 0 } ?: src.height
         val px = sw.toLong() * sh
+        val canTile = !state.edit.filmEdge && !state.edit.dateImprint && state.edit.frame.isNone
+        val effectiveCap = if (canTile) {
+            maxOf(state.maxPixels, DeviceProfile.maxTiledExportPixels(DeviceProfile.availableMemory(app)))
+        } else state.maxPixels
         val job = ProcessingJob(
             id = host.queue.nextId(), uri = uri.toString(), name = src.name, raw = src.kind == "raw",
             editJson = state.edit.toJson().toString(), wbK = src.wbK, wbTint = src.wbTint,
             lookJson = if (state.edit.look.neutral) "" else state.edit.look.toJson().toString(),
-            format = ExportFormat.JPEG, size = ExportSize.FULL, workingEdge = 0, maxPixels = state.maxPixels,
-            outPixels = if (state.maxPixels > 0) minOf(px, state.maxPixels) else px,
+            format = ExportFormat.JPEG, size = ExportSize.FULL, workingEdge = 0, maxPixels = effectiveCap,
+            outPixels = if (effectiveCap > 0) minOf(px, effectiveCap) else px,
             workingPixels = if (src.sourceWidth > 0 && src.sourceHeight > 0) px else 0,
             frameJson = if (state.edit.frame.isNone) "" else state.edit.frame.toJson().toString(),
             filmLabel = if (state.edit.noFilm) "" else state.catalog.film(state.edit.film)?.label ?: "",
@@ -1456,6 +1487,30 @@ class EditorViewModel internal constructor(private val app: Application, startEn
     fun setWideGamut(on: Boolean) {
         prefs.edit().putBoolean("wide_gamut", on).apply()
         _ui.update { it.copy(wideGamut = on) }
+    }
+
+    fun setWysiwygGamut(on: Boolean) {
+        if (on == _ui.value.wysiwygGamut) return
+        prefs.edit().putBoolean("wysiwyg_gamut", on).apply()
+        _ui.update { it.copy(wysiwygGamut = on) }
+        cardCache.evictAll()
+        invalidateDetail()
+        viewModelScope.launch {
+            withContext(EngineThread.dispatcher) {
+                if (session != 0L) NativeEngine.setOutput(session, sessionOutput, on)
+            }
+            if (_ui.value.image != null) repacks.trySend(Unit) else renders.trySend(Unit)
+        }
+    }
+
+    fun setAutoIdt(on: Boolean) {
+        if (on == _ui.value.autoIdt || _ui.value.exporting) return
+        prefs.edit().putBoolean("auto_idt", on).apply()
+        _ui.update { it.copy(autoIdt = on) }
+        val uri = lastUri ?: return
+        val src = _ui.value.source ?: return
+        if (src.kind == "raw" || _ui.value.highlightStops > 0f) return
+        launchOpen(uri, wb = src.wbK to src.wbTint)
     }
 
     /** A phone photo is re-opened with the new recovery; the edit is kept. */

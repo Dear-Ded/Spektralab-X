@@ -219,9 +219,12 @@ class EngineHost(private val app: Application) {
         val name = "vk-pipelines-${BuildConfig.VERSION_CODE}.bin"
         app.cacheDir.listFiles { f -> f.name.startsWith("vk-pipelines-") && f.name != name }
             ?.forEach { it.delete() }
+        val batchOn = app.getSharedPreferences("settings", 0).getBoolean(VK_BATCH_KEY, true)
         runCatching {
             android.system.Os.setenv("SPEKTRAFILM_VULKAN_PIPELINE_CACHE", File(app.cacheDir, name).absolutePath, true)
+            android.system.Os.setenv("SPEKTRAFILM_VULKAN_BATCH", if (batchOn) "16" else "0", true)
         }
+        events.add("vulkan: batched submits ${if (batchOn) "on (16)" else "off"}")
     }
 
     // Engine thread, under the mutex.
@@ -246,6 +249,7 @@ class EngineHost(private val app: Application) {
     }
 
     companion object {
+        const val VK_BATCH_KEY = "vk_batch"
         /** An export this large makes the editor's sharp preview wait ([yieldToExport]): 12 MP and up. */
         const val LARGE_EXPORT_PIXELS = 12_000_000L
     }

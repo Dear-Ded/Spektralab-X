@@ -41,7 +41,10 @@ import kotlinx.coroutines.flow.first
  */
 @Composable
 internal fun DetailViewer(bitmap: android.graphics.Bitmap, onClose: () -> Unit,
-                          title: String = "1:1", note: String? = null) {
+                          title: String = "1:1", note: String? = null,
+                          region: Pair<Float, Float>? = null,
+                          loading: Boolean = false,
+                          onSelectRegion: ((Float, Float) -> Unit)? = null) {
     // A full-screen layer in the activity's own window, not a Dialog: a dialog is
     // a second window, and opening or closing it brings the system bars back
     // (docs/UI.md, 沉浸式). One window, one insets controller.
@@ -100,6 +103,39 @@ internal fun DetailViewer(bitmap: android.graphics.Bitmap, onClose: () -> Unit,
                 }
                 // Back to the fitted photo: 适应 / 1:1 as a visible pair (ui2_icecream.md 6.9).
                 TextButton(onClick = onClose) { Text(tr("适应"), color = Color.White) }
+            }
+            if (region != null && onSelectRegion != null) {
+                val spots = listOf(
+                    tr("左上") to (0.2f to 0.2f),
+                    tr("右上") to (0.8f to 0.2f),
+                    tr("中心") to (0.5f to 0.5f),
+                    tr("左下") to (0.2f to 0.8f),
+                    tr("右下") to (0.8f to 0.8f),
+                )
+                Row(
+                    Modifier.align(Alignment.BottomCenter)
+                        .windowInsetsPadding(androidx.compose.foundation.layout.WindowInsets.safeDrawing)
+                        .padding(horizontal = 16.dp, vertical = 12.dp)
+                        .chrome(label)
+                        .background(Color.Black.copy(alpha = 0.62f), Corners.s)
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    for ((spotLabel, pos) in spots) {
+                        val active = kotlin.math.abs(region.first - pos.first) < 0.08f &&
+                            kotlin.math.abs(region.second - pos.second) < 0.08f
+                        TextButton(
+                            enabled = !loading,
+                            onClick = { onSelectRegion(pos.first, pos.second) },
+                        ) {
+                            Text(
+                                spotLabel,
+                                color = if (active) Palette.Accent else Color.White.copy(alpha = if (loading) 0.45f else 0.9f),
+                                style = MaterialTheme.typography.labelMedium,
+                            )
+                        }
+                    }
+                }
             }
         }
     }

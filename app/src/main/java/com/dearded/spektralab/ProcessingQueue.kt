@@ -791,6 +791,104 @@ class ProcessingQueue(private val app: Application, private val host: EngineHost
         // JPEG uses the wide-gamut preference; TIFF selects its own target below.
         val wide = job.wideGamut && job.format == ExportFormat.JPEG
         val outSpace = if (wide) "Display P3" else "sRGB"
+        val autoIdtOn = app.getSharedPreferences("settings", 0).getBoolean("auto_idt", true)
+        val frameSpec = FrameSpec.fromJson(job.frameJson.takeIf { it.isNotEmpty() }?.let { JSONObject(it) })
+        val singleGpuMax = DeviceProfile.maxPixels(DeviceProfile.gpu(ready.deviceJson), DeviceProfile.availableMemory(app))
+        val preferTiledExtreme = job.extreme && job.format == ExportFormat.JPEG &&
+            frameSpec.isNone && !edit.filmEdge && !edit.dateImprint &&
+            (job.outPixels > singleGpuMax || maxPixels > singleGpuMax)
+
+        if (preferTiledExtreme) {
+            val streamProfile = if (wide) displayP3Icc() else runCatching { File(ready.dir, "io/sRGB.icc").readBytes() }.getOrNull()
+            if (streamProfile != null && streamProfile.isNotEmpty()) {
+                val look = Look.fromJson(job.lookJson.takeIf { it.isNotEmpty() }?.let { JSONObject(it) })
+                val resolvedLook = look.resolved()
+                val lutTable = resolvedLook.lut.takeIf { it.isNotEmpty() && resolvedLook.lutStrength > 0 }?.let {
+                    UserLibrary.get(app).luts.load(it) ?: throw EngineException(tr("风格的 LUT 文件缺失或损坏，请重新导入风格"))
+                }
+                val lookVals = if (look.neutral) null else look.values()
+                val stemTiled = "Spektralab-X_" + SimpleDateFormat("yyyyMMdd_HHmmss", Locale.ROOT).format(Date()) + "_" + (job.id % 1000)
+                val nameTiled = "$stemTiled.jpg"
+                val partTiled = withContext(Dispatchers.IO) {
+                    exportDir.mkdirs()
+                    File(exportDir, "$nameTiled.part")
+                }
+                try {
+                    yieldToEditor(render = true, extreme = true)
+                    step(tr("分块全像素冲洗"), 0.22f)
+                    val tiledShape: Long? = if (job.raw) {
+                        var input: RawInput? = null
+                        try {
+                            if (local == null) withContext(Dispatchers.IO) { input = loader.rawInput(uri, job.name, "job") }
+                            val path = local?.absolutePath ?: input!!.path
+                            withContext(EngineThread.dispatcher) { NativeEngine.trimMemory(engine) }
+                            withRawOpenCancellation { cancellation ->
+                                rendering(job) {
+                                    withContext(ExportThread.dispatcher) {
+                                        val params = Edit.openingParams(edit, inputSpace = "ProPhoto RGB", linear = true).toString()
+                                        NativeEngine.exportTiledRawJpeg444V1(
+                                            engine, path, maxPixels, params, job.wbK, job.wbTint,
+                                            lookVals, lutTable?.data, lutTable?.size ?: 0, resolvedLook.lutStrength.toFloat(),
+                                            outSpace, partTiled.absolutePath, 98, streamProfile, cancellation,
+                                        ).takeIf { it != 0L } ?: engineFailure(engine, tr("分块导出失败"))
+                                    }
+                                }
+                            }
+                        } finally {
+                            input?.close()
+                        }
+                    } else {
+                        var photo: Photo? = null
+                        try {
+                            withContext(Dispatchers.IO) { photo = loader.decodePhoto(uri, 0, maxPixels) }
+                            val opening = photo!!
+                            if (opening.hdr) {
+                                // GainMap HDR keeps the dedicated openBitmapHdr path below.
+                                null
+                            } else {
+                                val effectiveStops = SourceLoader.suggestAutoHighlightStops(
+                                    exifMake = exif.make, exifModel = exif.model, isRaw = false,
+                                    hasGainmap = false, userHighlightStops = job.highlightStops,
+                                    autoIdtEnabled = autoIdtOn,
+                                )
+                                withContext(EngineThread.dispatcher) { NativeEngine.trimMemory(engine) }
+                                rendering(job) {
+                                    withContext(ExportThread.dispatcher) {
+                                        val params = Edit.openingParams(edit, inputSpace = INPUT_SPACE, linear = true).toString()
+                                        NativeEngine.exportTiledBitmapJpeg444V1(
+                                            engine, opening.bitmap, opening.space, effectiveStops, params,
+                                            lookVals, lutTable?.data, lutTable?.size ?: 0, resolvedLook.lutStrength.toFloat(),
+                                            outSpace, partTiled.absolutePath, 98, streamProfile,
+                                        ).takeIf { it != 0L } ?: engineFailure(engine, tr("分块导出失败"))
+                                    }
+                                }
+                            }
+                        } finally {
+                            photo?.recycle()
+                        }
+                    }
+                    if (tiledShape != null) {
+                        val width = (tiledShape ushr 32).toInt()
+                        val height = (tiledShape and 0xffffffffL).toInt()
+                        step(tr("校验"), 0.90f)
+                        val description = withContext(Dispatchers.IO) {
+                            exif.applyTo(partTiled, width, height, wide = wide)
+                            MediaSaver.checkJpeg(partTiled, width, height)
+                            "$nameTiled · ${width}×${height} · " + String.format(Locale.ROOT, "%.2f MB", partTiled.length() / 1_000_000.0)
+                        }
+                        step(tr("写入相册"), 0.92f)
+                        withContext(Dispatchers.IO) {
+                            MediaSaver.saveFile(app, partTiled, nameTiled, "image/jpeg") { markPending(job.id, it) }
+                        }
+                        host.events.add("job ${job.id} saved $description (tiled 4:4:4)")
+                        return description
+                    }
+                } finally {
+                    withContext(NonCancellable + Dispatchers.IO) { partTiled.delete() }
+                }
+            }
+        }
+        val effectiveSingleCap = if (maxPixels > 0 && singleGpuMax > 0) min(maxPixels, singleGpuMax) else singleGpuMax
         yieldToEditor()
         // Own the handle before returning from the native dispatcher. A cancelled
         // withContext may discard its return value after native open succeeded.
@@ -810,7 +908,7 @@ class ProcessingQueue(private val app: Application, private val host: EngineHost
                     withRawOpenCancellation { cancellation ->
                         withContext(ExportThread.dispatcher) {
                             val params = Edit.openingParams(edit, inputSpace = "ProPhoto RGB", linear = true).toString()
-                            val h = NativeEngine.openRawCancellableV1(engine, path, job.workingEdge, maxPixels, params, job.wbK, job.wbTint, cancellation)
+                            val h = NativeEngine.openRawCancellableV1(engine, path, job.workingEdge, effectiveSingleCap, params, job.wbK, job.wbTint, cancellation)
                             if (h == 0L) engineFailure(engine, tr("打开失败"))
                             handle = h
                             synchronized(handleLock) { runningHandle = h }
@@ -823,12 +921,17 @@ class ProcessingQueue(private val app: Application, private val host: EngineHost
                 step(tr("解码照片"), 0.10f)
                 var photo: Photo? = null
                 try {
-                    withContext(Dispatchers.IO) { photo = loader.decodePhoto(uri, job.workingEdge, maxPixels) }
+                    withContext(Dispatchers.IO) { photo = loader.decodePhoto(uri, job.workingEdge, effectiveSingleCap) }
                     withContext(EngineThread.dispatcher) { NativeEngine.trimMemory(engine) }
                     withContext(ExportThread.dispatcher) {
                         val opening = photo!!
                         photo = null // openPhotoSession now owns and recycles the bitmaps.
-                        val h = openPhotoSession(engine, opening, job.highlightStops) { space, linear ->
+                        val effectiveStops = SourceLoader.suggestAutoHighlightStops(
+                            exifMake = exif.make, exifModel = exif.model, isRaw = false,
+                            hasGainmap = opening.hdr, userHighlightStops = job.highlightStops,
+                            autoIdtEnabled = autoIdtOn,
+                        )
+                        val h = openPhotoSession(engine, opening, effectiveStops) { space, linear ->
                             Edit.openingParams(edit, inputSpace = space, linear = linear).toString()
                         }.handle
                         if (h == 0L) engineFailure(engine, tr("打开失败"))

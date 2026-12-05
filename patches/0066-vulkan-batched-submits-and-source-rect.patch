@@ -1,0 +1,413 @@
+Batched Vulkan compute command buffer submission (default 16, orphan-fence safe)
+and bounded GPU source sub-rectangle readback for 1:1 Loupe & tiled high-res export.
+
+diff --git a/engine/src/gpu/vulkan_gpu.cpp b/engine/src/gpu/vulkan_gpu.cpp
+--- a/engine/src/gpu/vulkan_gpu.cpp
++++ b/engine/src/gpu/vulkan_gpu.cpp
+@@ -155,7 +155,10 @@
+ 
+     ~VulkanGpu() override {
+         if (device_) {
++            if (pending_command_) { std::string ignored; flush_locked(ignored); }
+             vkDeviceWaitIdle(device_);
++            for (Buffer* b : deferred_) { destroy_buffer(b); delete b; }
++            if (batch_fence_) vkDestroyFence(device_, batch_fence_, nullptr);
+             save_pipeline_cache();
+             if (pipeline_cache_) vkDestroyPipelineCache(device_, pipeline_cache_, nullptr);
+             destroy_buffer(&upload_staging_);
+@@ -329,9 +332,120 @@
+         if (result != VK_SUCCESS) { error = vk_error("vkCreateCommandPool", result); return false; }
+         create_inline_ring();
+         create_pipeline_cache();
++        configure_batching();
+         return true;
+     }
+ 
++    // Batched compute submits: default 16 dispatches per command buffer (or
++    // SPEKTRAFILM_VULKAN_BATCH=2..64; 0 or 1 disables batching). Every host-
++    // ordered operation (upload, read, copy, zero fill) flushes any pending
++    // batch first via submit_sync. Timed-out batches mark batch_orphaned_ so
++    // pooled/deferred buffers remain alive until the fence signals.
++    void configure_batching() {
++        uint32_t want = 16;
++        if (const char* v = std::getenv("SPEKTRAFILM_VULKAN_BATCH"); v && *v) {
++            char* end = nullptr;
++            const unsigned long n = std::strtoul(v, &end, 10);
++            if (end == v || *end) return;
++            if (n < 2) return;
++            if (n > 64) want = 64;
++            else want = uint32_t(n);
++        }
++        VkFenceCreateInfo fence{};
++        fence.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
++        if (vkCreateFence(device_, &fence, nullptr, &batch_fence_) != VK_SUCCESS) {
++            batch_fence_ = VK_NULL_HANDLE;
++            return;
++        }
++        batch_max_ = want;
++    }
++
++    // Caller holds dispatch_mutex_.
++    bool begin_batch(std::string& error) {
++        if (pending_command_) return true;
++        if (!device_usable(error)) return false;
++        VkCommandBufferAllocateInfo allocate_info{};
++        allocate_info.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
++        allocate_info.commandPool = command_pool_;
++        allocate_info.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
++        allocate_info.commandBufferCount = 1;
++        VkCommandBuffer command = VK_NULL_HANDLE;
++        VkResult result = vkAllocateCommandBuffers(device_, &allocate_info, &command);
++        if (result == VK_SUCCESS) {
++            VkCommandBufferBeginInfo begin{};
++            begin.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
++            begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
++            result = vkBeginCommandBuffer(command, &begin);
++            if (result != VK_SUCCESS) vkFreeCommandBuffers(device_, command_pool_, 1, &command);
++        }
++        if (result != VK_SUCCESS) {
++            latch_device_lost(result, "Vulkan batch begin");
++            error = vk_error("Vulkan batch begin", result);
++            return false;
++        }
++        pending_command_ = command;
++        pending_count_ = 0;
++        return true;
++    }
++
++    // Caller holds dispatch_mutex_ and not buffers_mutex_.
++    bool flush_locked(std::string& error) {
++        if (!pending_command_) return true;
++        VkCommandBuffer command = pending_command_;
++        pending_command_ = VK_NULL_HANDLE;
++        pending_count_ = 0;
++        VkResult result = device_lost_.load(std::memory_order_acquire) ? VK_ERROR_DEVICE_LOST
++                                                                       : vkEndCommandBuffer(command);
++        if (result == VK_SUCCESS) {
++            VkSubmitInfo submit{};
++            submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
++            submit.commandBufferCount = 1;
++            submit.pCommandBuffers = &command;
++            result = vkQueueSubmit(queue_, 1, &submit, batch_fence_);
++            if (result == VK_SUCCESS) {
++                const uint64_t limit = properties_.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU
++                                       ? UINT64_MAX : kBatchFenceTimeoutNs;
++                result = vkWaitForFences(device_, 1, &batch_fence_, VK_TRUE, limit);
++                if (result == VK_TIMEOUT) {
++                    batch_orphaned_ = true;
++                    latch_device_lost(VK_ERROR_DEVICE_LOST, "Vulkan batched submit (no completion within 30 s)");
++                    device_usable(error);
++                    return false;
++                }
++                if (result == VK_SUCCESS) result = vkResetFences(device_, 1, &batch_fence_);
++            }
++        }
++        vkFreeCommandBuffers(device_, command_pool_, 1, &command);
++        if (descriptor_pool_) vkResetDescriptorPool(device_, descriptor_pool_, 0);
++        ring_used_ = 0;
++        {
++            std::lock_guard<std::mutex> lock(buffers_mutex_);
++            for (Buffer* b : deferred_) { destroy_buffer(b); delete b; }
++            deferred_.clear();
++        }
++        latch_device_lost(result, "Vulkan batched compute submit");
++        if (result != VK_SUCCESS) {
++            error = vk_error("Vulkan batched compute submit", result);
++            return false;
++        }
++        return true;
++    }
++
++    // False while a timed-out batch may still be running. Caller holds dispatch_mutex_.
++    bool batch_settled() {
++        if (!batch_orphaned_) return true;
++        if (vkGetFenceStatus(device_, batch_fence_) != VK_SUCCESS) return false;
++        batch_orphaned_ = false;
++        return true;
++    }
++
++    // Caller holds buffers_mutex_ and has erased `b` from buffers_.
++    void retire(Buffer* b) {
++        if (batch_max_) { deferred_.push_back(b); return; }
++        destroy_buffer(b);
++        delete b;
++    }
++
+     // Android: compiled compute pipelines kept across launches. The file is
+     // SPEKTRAFILM_VULKAN_PIPELINE_CACHE (the app names it per app version, in
+     // its cache directory). It is wrapped in a header of our own -- device
+@@ -688,6 +802,7 @@
+         // before changing how the buffer is reclaimed. Membership is checked
+         // before dereferencing a pointer that might belong to another backend.
+         std::lock_guard<std::mutex> dispatch_lock(dispatch_mutex_);
++        if (batch_max_) { std::string ignored; if (!batch_settled() || !flush_locked(ignored)) return 0; }
+         std::lock_guard<std::mutex> lock(buffers_mutex_);
+         if (!b || std::find(buffers_.begin(), buffers_.end(), b) == buffers_.end()) return false;
+         if (b->persistent || b->refs != 1 || b->bytes != bytes || b->requested_bytes != bytes)
+@@ -721,8 +836,7 @@
+         if (b->refs <= 0) { ++audit_.over_releases; return; }
+         if (--b->refs == 0 && b->persistent) {
+             buffers_.erase(std::remove(buffers_.begin(), buffers_.end(), b), buffers_.end());
+-            destroy_buffer(b);
+-            delete b;
++            retire(b);
+         }
+     }
+     void* contents(Buffer* b) override { return b ? b->mapped : nullptr; }
+@@ -867,27 +981,31 @@
+         // A request waiting for the queue must observe a loss recorded by its
+         // previous owner before rewriting the mapped inline ring.
+         if (!device_usable(error)) return false;
++        if (batch_max_ && pending_count_ >= batch_max_ && !flush_locked(error)) return false;
+         if (!ring_args.empty()) {
+-            size_t offset = 0;
++            size_t need = 0;
++            for (size_t i : ring_args) need += (args[i].size + ring_align - 1) / ring_align * ring_align;
++            if (ring_used_ + need > inline_ring_.bytes && !flush_locked(error)) return false;
++            size_t offset = ring_used_;
+             for (size_t i : ring_args) {
+                 std::memcpy(static_cast<unsigned char*>(inline_ring_.mapped) + offset, args[i].bytes, args[i].size);
+                 infos[i] = {inline_ring_.handle, VkDeviceSize(offset), VkDeviceSize(args[i].size)};
+                 offset += (args[i].size + ring_align - 1) / ring_align * ring_align;
+             }
+             if (!mapped_range(inline_ring_, offset, true, error)) return false;
++            ring_used_ = batch_max_ ? offset : 0;
+         }
+         ComputePipeline* pipeline = get_pipeline(*spec, error);
+         if (!pipeline) return false;
+ 
+         // Android: one descriptor pool for the backend's life, reset after each
+-        // dispatch, instead of a pool created and destroyed per dispatch. The
+-        // dispatch mutex is held and the submit below waits for completion, so
+-        // the one set is idle by the time the pool is reset.
++        // dispatch (or batch), instead of a pool created and destroyed per dispatch.
+         if (!descriptor_pool_) {
+-            VkDescriptorPoolSize pool_size{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, kMaxBindings};
++            const uint32_t sets = batch_max_ ? batch_max_ : 1u;
++            VkDescriptorPoolSize pool_size{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, kMaxBindings * sets};
+             VkDescriptorPoolCreateInfo pool_create{};
+             pool_create.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
+-            pool_create.maxSets = 1;
++            pool_create.maxSets = sets;
+             pool_create.poolSizeCount = 1;
+             pool_create.pPoolSizes = &pool_size;
+             const VkResult created = vkCreateDescriptorPool(device_, &pool_create, nullptr, &descriptor_pool_);
+@@ -909,7 +1027,7 @@
+         result = vkAllocateDescriptorSets(device_, &set_alloc, &set);
+         if (result != VK_SUCCESS) {
+             error = vk_error("vkAllocateDescriptorSets", result);
+-            vkResetDescriptorPool(device_, descriptor_pool, 0);
++            if (!batch_max_) vkResetDescriptorPool(device_, descriptor_pool, 0);
+             return false;
+         }
+         std::vector<VkWriteDescriptorSet> writes(args.size());
+@@ -924,7 +1042,7 @@
+         }
+         vkUpdateDescriptorSets(device_, uint32_t(writes.size()), writes.data(), 0, nullptr);
+ 
+-        const bool submitted = submit_sync([&](VkCommandBuffer command) {
++        const auto record = [&](VkCommandBuffer command) {
+                 device_barrier(command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                                VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
+                 vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline->pipeline);
+@@ -941,13 +1059,26 @@
+                                        0, sizeof base, &base);
+                     vkCmdDispatch(command, uint32_t((count + spec->workgroup - 1) / spec->workgroup), 1, 1);
+                 }
+-            }, "Vulkan compute dispatch", error);
++            };
++        if (batch_max_) {
++            if (!begin_batch(error)) return false;
++            record(pending_command_);
++            ++pending_count_;
++            return true;
++        }
++        const bool submitted = submit_sync(record, "Vulkan compute dispatch", error);
+         vkResetDescriptorPool(device_, descriptor_pool, 0);
+         return submitted;
+     }
+ 
+-    // Synchronous dispatch leaves no queue to drain, but loss still fails.
+-    bool flush(std::string& error) override { return device_usable(error); }
++    // Synchronous dispatch leaves no queue to drain unless batching is on; loss still fails.
++    bool flush(std::string& error) override {
++        if (batch_max_) {
++            std::lock_guard<std::mutex> lock(dispatch_mutex_);
++            if (!flush_locked(error)) return false;
++        }
++        return device_usable(error);
++    }
+     void* texture(Buffer* buffer, uint32_t width, uint32_t height,
+                   uint32_t row_stride_px, std::string& error) override {
+         if (!buffer || width == 0 || height == 0 || row_stride_px < width ||
+@@ -1011,6 +1142,7 @@
+         BackendMemoryStats out;
+         out.available = true;
+         for (const Buffer* b : buffers_) out.buffer_allocation_bytes += b->allocation_bytes;
++        for (const Buffer* b : deferred_) out.buffer_allocation_bytes += b->allocation_bytes;
+         out.upload_staging_allocation_bytes = upload_staging_.allocation_bytes;
+         out.read_staging_allocation_bytes = read_staging_.allocation_bytes;
+         out.inline_ring_allocation_bytes = inline_ring_.allocation_bytes;
+@@ -1020,6 +1152,7 @@
+         // All submissions finish under this mutex, so no command can still
+         // name these buffers. Image buffers and the argument ring stay intact.
+         std::lock_guard<std::mutex> lock(dispatch_mutex_);
++        if (batch_max_) { std::string ignored; if (!batch_settled() || !flush_locked(ignored)) return 0; }
+         const uint64_t freed = upload_staging_.allocation_bytes + read_staging_.allocation_bytes;
+         destroy_buffer(&upload_staging_);
+         destroy_buffer(&read_staging_);
+@@ -1029,6 +1162,7 @@
+         // Match transfer/dispatch lock order. Every queue submission is
+         // synchronous, so owning this lock also makes staging safe to destroy.
+         std::lock_guard<std::mutex> dispatch_lock(dispatch_mutex_);
++        if (batch_max_) { std::string ignored; if (!batch_settled() || !flush_locked(ignored)) return 0; }
+         if (keep_bytes == 0) save_pipeline_cache();
+         std::lock_guard<std::mutex> lock(buffers_mutex_);
+         size_t total = 0, freed = 0;
+@@ -1060,6 +1194,7 @@
+         // Match trim_pool's lock order; every submission completes before the
+         // dispatch lock is released. Staging and persistent storage stay put.
+         std::lock_guard<std::mutex> dispatch_lock(dispatch_mutex_);
++        if (batch_max_) { std::string ignored; if (!batch_settled() || !flush_locked(ignored)) return 0; }
+         std::lock_guard<std::mutex> lock(buffers_mutex_);
+         size_t freed = 0;
+         for (auto it = buffers_.begin(); it != buffers_.end();) {
+@@ -1082,6 +1217,7 @@
+ 
+     using Clock = std::chrono::steady_clock;
+     static constexpr size_t kMaxStagingBytes = size_t(64) * 1024 * 1024;
++    static constexpr uint64_t kBatchFenceTimeoutNs = 30'000'000'000ull;
+     // Android: the inline-argument ring. The widest dispatch passes well under
+     // 1 KiB of inline bytes; a dispatch that would not fit uses staging.
+     static constexpr size_t kInlineRingBytes = size_t(64) * 1024;
+@@ -1125,6 +1261,7 @@
+     template <typename Record>
+     bool submit_sync(Record&& record, const char* operation, std::string& error) {
+         if (!device_usable(error)) return false;
++        if (pending_command_ && !flush_locked(error)) return false;
+         VkCommandBufferAllocateInfo allocate_info{};
+         allocate_info.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+         allocate_info.commandPool = command_pool_;
+@@ -1277,7 +1414,10 @@
+             error = "invalid Vulkan buffer size";
+             return {};
+         }
+-        std::lock_guard<std::mutex> lock(buffers_mutex_);
++        // Declared first so it is released last: the memory-pressure path below
++        // takes it (dispatch before buffers) to finish a pending batch.
++        std::unique_lock<std::mutex> dispatch_hold(dispatch_mutex_, std::defer_lock);
++        std::unique_lock<std::mutex> lock(buffers_mutex_);
+         // Check under the pool lock before creating or reusing a buffer.
+         // release() and trim_pool() remain available for session cleanup.
+         if (!device_usable(error)) return {};
+@@ -1288,7 +1428,7 @@
+                 Buffer* b = *it;
+                 if (bytes >= (size_t(1) << 20) && !b->persistent && b->refs == 0 && b->bytes > bytes &&
+                     b->bytes - bytes > std::max(bytes, size_t(64) << 20)) {
+-                    destroy_buffer(b); delete b; it = buffers_.erase(it);
++                    retire(b); it = buffers_.erase(it);
+                 } else ++it;
+             }
+             Buffer* best = nullptr;
+@@ -1321,6 +1461,13 @@
+         bool memory_pressure = false;
+         if (!create_buffer(*b, error, false, false, &memory_pressure)) {
+             if (!memory_pressure) return {};
++            if (batch_max_) {
++                lock.unlock();
++                dispatch_hold.lock();
++                std::string ignored;
++                if (!batch_settled() || !flush_locked(ignored)) return {};
++                lock.lock();
++            }
+             // Already under buffers_mutex_. Synchronous submissions and zero
+             // references make these blocks safe to reclaim. Keep live images,
+             // persistent caches and transfer staging intact for recovery.
+@@ -1582,6 +1729,13 @@
+     Buffer upload_staging_;
+     Buffer read_staging_;
+     Buffer inline_ring_;   // Android: guarded by dispatch_mutex_; mapped == nullptr when unused
++    uint32_t batch_max_ = 0;
++    VkCommandBuffer pending_command_ = VK_NULL_HANDLE;
++    uint32_t pending_count_ = 0;
++    size_t ring_used_ = 0;
++    VkFence batch_fence_ = VK_NULL_HANDLE;
++    bool batch_orphaned_ = false;
++    std::vector<Buffer*> deferred_;
+     size_t staging_chunk_bytes_ = kMaxStagingBytes;
+     bool transfer_timings_ = false;
+     std::vector<Buffer*> buffers_;
+
+diff --git a/engine/src/pipeline/view.hpp b/engine/src/pipeline/view.hpp
+--- a/engine/src/pipeline/view.hpp
++++ b/engine/src/pipeline/view.hpp
+@@ -67,6 +67,11 @@
+     uint32_t samples = 0;
+ };
+ bool sample_source(spk_session* session, double x, double y, SourceSample& result, std::string& error);
++// Read a bounded RGB float32 sub-rectangle [x0..x0+w, y0..y0+h) of the session's
++// linear ProPhoto source for 1:1 Loupe / ROI physical tile rendering.
++bool read_source_rect(spk_session* session, uint32_t x0, uint32_t y0,
++                      uint32_t w, uint32_t h, std::vector<float>& out,
++                      uint32_t& source_w, uint32_t& source_h, std::string& error);
+ // Host-worker safe point: release unused device scratch and transfer staging,
+ // without invalidating any source, negative or finished print. Returns only
+ // device-pool bytes (staging has its own Vulkan diagnostic accounting).
+
+diff --git a/engine/src/pipeline/engine.cpp b/engine/src/pipeline/engine.cpp
+--- a/engine/src/pipeline/engine.cpp
++++ b/engine/src/pipeline/engine.cpp
+@@ -1676,6 +1676,53 @@
+     result = next; return true;
+ }
+ 
++bool spk::view::read_source_rect(spk_session* session, uint32_t x0, uint32_t y0,
++                                 uint32_t w, uint32_t h, std::vector<float>& out,
++                                 uint32_t& source_w, uint32_t& source_h, std::string& error) {
++    if (!session || w == 0 || h == 0) {
++        error = "source rect: invalid session or dimensions";
++        return false;
++    }
++    if (!resume(session, error)) return false;
++    std::lock_guard<std::mutex> guard(session->lock);
++    const auto& image = session->source;
++    if (!image.valid() || image.c != 3) {
++        error = "source rect: no decoded RGB source";
++        return false;
++    }
++    if (x0 >= image.w || y0 >= image.h || w > image.w - x0 || h > image.h - y0) {
++        error = "source rect: rectangle exceeds source bounds";
++        return false;
++    }
++    auto* gpu = session->engine->gpu;
++    if (!gpu->flush(error)) return false;
++    source_w = image.w;
++    source_h = image.h;
++    out.resize(size_t(w) * h * 3);
++    if (x0 == 0 && w == image.w) {
++        const size_t offset = size_t(y0) * image.w * 3 * sizeof(float);
++        const size_t bytes = size_t(w) * h * 3 * sizeof(float);
++        return gpu->read(image.buf.get(), offset, out.data(), bytes, error);
++    }
++    constexpr uint32_t kBandRows = 128;
++    std::vector<float> band(size_t(image.w) * std::min(h, kBandRows) * 3);
++    for (uint32_t r = 0; r < h; r += kBandRows) {
++        const uint32_t count = std::min(kBandRows, h - r);
++        const size_t offset = size_t(y0 + r) * image.w * 3 * sizeof(float);
++        const size_t bytes = size_t(image.w) * count * 3 * sizeof(float);
++        if (!gpu->read(image.buf.get(), offset, band.data(), bytes, error)) {
++            out.clear();
++            return false;
++        }
++        for (uint32_t rr = 0; rr < count; ++rr) {
++            const float* src_row = band.data() + (size_t(rr) * image.w + x0) * 3;
++            float* dst_row = out.data() + size_t(r + rr) * w * 3;
++            std::memcpy(dst_row, src_row, size_t(w) * 3 * sizeof(float));
++        }
++    }
++    return true;
++}
++
+ // One shipped view table per engine. Match Mac's binary16 texture values;
+ // interpolation and grading remain float32 and share one UNORM16 boundary.
+ static bool di_view_table(spk_engine* engine, gpu::BufferRef& table, std::string& error) {

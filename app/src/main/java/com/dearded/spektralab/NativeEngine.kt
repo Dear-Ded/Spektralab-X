@@ -113,6 +113,29 @@ object NativeEngine {
     external fun renderProofBitmap(session: Long, tier: String, target: String): Bitmap?
 
     /**
+     * Renders a 1:1 pixel-accurate ROI centered at ([normCenterX], [normCenterY]) in [0,1]^2
+     * of the oriented output frame without allocating a full-frame GPU buffer or Bitmap.
+     */
+    external fun renderRegionBitmapV1(session: Long, normCenterX: Float, normCenterY: Float, roiEdgePx: Int): Bitmap?
+
+    /**
+     * Overlapped 2D tiled 4:4:4 JPEG export for high-resolution sources exceeding
+     * single-buffer Vulkan maxStorageBufferRange (e.g. 128 MiB on Adreno 7xx).
+     */
+    external fun exportTiledRawJpeg444V1(
+        engine: Long, rawPath: String, maxPixels: Long, paramsJson: String,
+        temperatureK: Double, tint: Double,
+        lookValues: FloatArray?, lutValues: FloatArray?, lutSide: Int, lutStrength: Float,
+        targetSpace: String, jpegPath: String, quality: Int, icc: ByteArray, cancellation: Long,
+    ): Long
+
+    external fun exportTiledBitmapJpeg444V1(
+        engine: Long, bitmap: Bitmap, space: String, headroomStops: Float, paramsJson: String,
+        lookValues: FloatArray?, lutValues: FloatArray?, lutSide: Int, lutStrength: Float,
+        targetSpace: String, jpegPath: String, quality: Int, icc: ByteArray,
+    ): Long
+
+    /**
      * [renderBitmap] for an export: null (lastError "export check: ...") when
      * the frame is flat black or white, which only a failed render produces.
      */

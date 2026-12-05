@@ -91,6 +91,16 @@ object DeviceProfile {
     }
 
     /**
+     * Maximum pixel budget for overlapped 2D tiled exports (`极致渲染`), where each
+     * GPU tile plane stays under 60 MiB so Adreno 7xx's 128 MiB single-buffer cap
+     * no longer restricts full-resolution output; bounded only by available RAM.
+     */
+    fun maxTiledExportPixels(availMem: Long): Long {
+        val byRam = max(8_000_000L, (availMem - SYSTEM_RESERVE) / 48L)
+        return minOf(byRam, 50_000_000L)
+    }
+
+    /**
      * The largest offered edge whose 4:3 frame fits [maxPixels], capped at
      * 4096. Adreno 7xx (128 MiB) gets 3072; Adreno 6xx and 8xx get 4096.
      */

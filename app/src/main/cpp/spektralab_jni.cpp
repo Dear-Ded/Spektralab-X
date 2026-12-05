@@ -51,6 +51,7 @@
 #include "input_transform.hpp"
 #include "bitmap_f16.hpp"
 #include "jni_text.hpp"
+#include "tiled_render.hpp"
 #include "pipeline/view.hpp"
 #include "volk.h"
 #include "white_balance.hpp"
@@ -1397,6 +1398,63 @@ JNI_FN(jobject, renderProofBitmap)(JNIEnv* env, jobject, jlong handle, jstring t
     return nullptr;
 }
 
+JNI_FN(jobject, renderRegionBitmapV1)(JNIEnv* env, jobject, jlong handle, jfloat norm_cx, jfloat norm_cy, jint roi_edge_px) {
+    auto* s = reinterpret_cast<Session*>(handle);
+    if (!s || !s->session || !s->engine) { fail("no session"); return nullptr; }
+    const spk::android::OutputCancel cancel(s->cancel_generation);
+    try {
+        spk::android::RegionRenderResult reg;
+        std::string error;
+        if (!spk::android::render_region_rgba8(
+                s->engine, s->session, s->view, float(norm_cx), float(norm_cy),
+                uint32_t(std::clamp(int(roi_edge_px), 256, 1792)),
+                s->active_look(), s->xf(), s->development(), cancel, reg, error)) {
+            fail("region render: " + error);
+            return nullptr;
+        }
+        jclass bitmap_class = env->FindClass("android/graphics/Bitmap");
+        jclass config_class = env->FindClass("android/graphics/Bitmap$Config");
+        if (env->ExceptionCheck() || !bitmap_class || !config_class) {
+            env->ExceptionClear();
+            fail("Bitmap classes not found");
+            return nullptr;
+        }
+        jfieldID argb_field = env->GetStaticFieldID(config_class, "ARGB_8888", "Landroid/graphics/Bitmap$Config;");
+        jmethodID create = env->GetStaticMethodID(bitmap_class, "createBitmap",
+            "(IILandroid/graphics/Bitmap$Config;)Landroid/graphics/Bitmap;");
+        if (env->ExceptionCheck() || !argb_field || !create) {
+            env->ExceptionClear();
+            fail("Bitmap API not found");
+            return nullptr;
+        }
+        jobject argb = env->GetStaticObjectField(config_class, argb_field);
+        jobject bitmap = env->CallStaticObjectMethod(bitmap_class, create, jint(reg.width), jint(reg.height), argb);
+        if (env->ExceptionCheck() || !bitmap) {
+            env->ExceptionClear();
+            fail("cannot allocate region bitmap");
+            return nullptr;
+        }
+        AndroidBitmapInfo info{};
+        if (AndroidBitmap_getInfo(env, bitmap, &info) != ANDROID_BITMAP_RESULT_SUCCESS) {
+            fail("cannot read region bitmap info");
+            return nullptr;
+        }
+        PixelLock lock(env, bitmap);
+        if (!lock.ok) { fail("cannot lock region bitmap pixels"); return nullptr; }
+        for (uint32_t y = 0; y < reg.height; ++y) {
+            std::memcpy(static_cast<uint8_t*>(lock.pixels) + size_t(y) * info.stride,
+                        reg.rgba8.data() + size_t(y) * reg.width * 4,
+                        size_t(reg.width) * 4);
+        }
+        return bitmap;
+    } catch (const std::exception& e) {
+        fail(std::string("region render: ") + e.what());
+    } catch (...) {
+        fail("region render: unknown failure");
+    }
+    return nullptr;
+}
+
 // renderBitmap for an export: check the engine's frame before packing can
 // replace incomplete alpha with opaque pixels and hide a failed render.
 JNI_FN(jobject, exportBitmap)(JNIEnv* env, jobject, jlong handle, jstring tier_j) {
@@ -1869,4 +1927,243 @@ JNI_FN(jboolean, writeJpeg444)(JNIEnv* env, jobject, jobject bitmap, jstring pat
         fail("JPEG 4:4:4: unknown failure");
     }
     return JNI_FALSE;
+}
+
+static bool build_export_look_state(JNIEnv* env, jfloatArray look_j, jfloatArray lut_j,
+                                    jint lut_side, jfloat lut_strength,
+                                    spk::android::LookState& state, std::string& error) {
+    if (look_j) {
+        std::vector<float> v(size_t(env->GetArrayLength(look_j)));
+        if (!v.empty()) env->GetFloatArrayRegion(look_j, 0, jsize(v.size()), v.data());
+        if (env->ExceptionCheck()) { env->ExceptionClear(); error = "cannot read look array"; return false; }
+        state.set_values(std::move(v));
+    }
+    if (lut_j && lut_strength > 0.0f) {
+        if (lut_side < 2 || lut_side > spk::android::Lut3d::kMaxSide ||
+            env->GetArrayLength(lut_j) != lut_side * lut_side * lut_side * 3) {
+            error = "invalid LUT side or length";
+            return false;
+        }
+        std::vector<float> lv(size_t(lut_side) * lut_side * lut_side * 3);
+        env->GetFloatArrayRegion(lut_j, 0, jsize(lv.size()), lv.data());
+        if (env->ExceptionCheck()) { env->ExceptionClear(); error = "cannot read LUT array"; return false; }
+        state.set_lut(spk::android::Lut3d::make(std::move(lv), int(lut_side)), std::clamp(float(lut_strength), 0.0f, 1.0f));
+    }
+    return true;
+}
+
+// Tiled 4:4:4 JPEG export from a full-resolution RAW file on devices whose single
+// storage buffer ceiling (<24-50 MP) would otherwise downscale 极致渲染.
+JNI_FN(jlong, exportTiledRawJpeg444V1)(JNIEnv* env, jobject, jlong engine_handle, jstring raw_path_j,
+                                      jlong max_pixels, jstring params_j, jdouble temperature_k, jdouble tint,
+                                      jfloatArray look_j, jfloatArray lut_j, jint lut_side, jfloat lut_strength,
+                                      jstring target_space_j, jstring jpeg_path_j, jint quality,
+                                      jbyteArray icc_j, jlong cancellation) {
+    auto* engine = reinterpret_cast<spk_engine*>(engine_handle);
+    if (!engine_usable(engine)) { fail("tiled RAW export: engine unavailable"); return 0; }
+    auto* token = reinterpret_cast<RawOpenCancellation*>(cancellation);
+    const spk::android::FloatDngCancel raw_cancel = token
+        ? spk::android::FloatDngCancel([token] { return token->cancelled.load(std::memory_order_relaxed); })
+        : spk::android::FloatDngCancel{};
+    std::atomic<uint64_t> local_gen{0};
+    const spk::android::OutputCancel out_cancel(local_gen);
+    try {
+        spk::android::float_dng_detail::check_cancel(raw_cancel);
+        const std::string raw_path = str(env, raw_path_j);
+        const std::string params_json = str(env, params_j);
+        const std::string target_space = str(env, target_space_j);
+        const std::string jpeg_path = str(env, jpeg_path_j);
+        std::vector<uint8_t> icc;
+        if (icc_j) {
+            icc.resize(size_t(env->GetArrayLength(icc_j)));
+            if (!icc.empty()) env->GetByteArrayRegion(icc_j, 0, jsize(icc.size()), reinterpret_cast<jbyte*>(icc.data()));
+            if (env->ExceptionCheck()) { env->ExceptionClear(); fail("tiled RAW export: cannot read ICC"); return 0; }
+        }
+        spk::android::OutputTransform xf;
+        std::string error;
+        if (!xf.fetch(engine, target_space, true, error)) {
+            fail("tiled RAW export: " + error); return 0;
+        }
+        spk::android::LookState look_state;
+        if (!build_export_look_state(env, look_j, lut_j, lut_side, lut_strength, look_state, error)) {
+            fail("tiled RAW export: " + error); return 0;
+        }
+
+        const bool custom_wb = temperature_k > 0;
+        std::array<float, 4> mul{};
+        spk::android::RawPrecisionPlan precision;
+        precision.mode = "integer_compatible16";
+        precision.custom_whitebalance = custom_wb;
+        {
+            auto probe = std::make_unique<spk::io::detail::CameraLibRaw>();
+            probe->imgdata.params.use_camera_matrix = 1;
+            if (probe->open_file(raw_path.c_str()) == LIBRAW_SUCCESS) {
+                precision = spk::android::inspect_raw_precision(raw_path, *probe, custom_wb, raw_cancel);
+                if (precision.mode == "float_linear_v1") {
+                    for (int c = 0; c < 3; ++c)
+                        probe->imgdata.color.cam_mul[c] = float(1.0 / precision.source.neutral[c]);
+                    probe->imgdata.color.cam_mul[3] = probe->imgdata.color.cam_mul[1];
+                }
+                probe->interpolate_dng_matrix(nullptr);
+                if (custom_wb && !spk::android::raw_multipliers_for(*probe, temperature_k, tint, mul, error)) {
+                    fail("white balance: " + error); return 0;
+                }
+            } else if (custom_wb) {
+                fail("white balance: cannot read RAW metadata"); return 0;
+            }
+        }
+        std::string checked = params_json;
+        spk::android::ViewFlags opening_view;
+        if (!spk::android::take_app_keys(checked, opening_view, error)) {
+            fail("tiled RAW export: " + error); return 0;
+        }
+        configure_raw_threads();
+        spk::io::DecodedRaw decoded;
+        spk::android::FloatDngMetadata float_source;
+        uint32_t conv_w = 0, conv_h = 0;
+        const auto converter = spk::android::raw_working_converter(
+            precision, opening_view.no_film && opening_view.raw_development.enabled,
+            0u, uint64_t(std::max<jlong>(0, max_pixels)), conv_w, conv_h);
+        {
+            RawHalfSizeBudget budget(0);
+            if (!spk::android::decode_raw_precision(raw_path, precision, custom_wb ? &mul : nullptr,
+                    custom_wb ? double(temperature_k) : 0.0, decoded, error, &float_source, raw_cancel, converter)) {
+                fail("RAW decode: " + error); return 0;
+            }
+        }
+        spk::android::float_dng_detail::check_cancel(raw_cancel);
+        const auto raw_meta = development_metadata(decoded.metadata.dng_render);
+        spk::android::RawDevelopmentStats raw_stats;
+        spk::android::prepare_raw_development_stats(
+            opening_view.raw_development, opening_view.no_film, decoded.rgb.data(),
+            decoded.width, decoded.width, decoded.height, raw_stats);
+        auto dev_opts = opening_view.raw_development;
+        dev_opts.enabled = dev_opts.enabled && opening_view.no_film;
+        const auto development = spk::android::RawDevelopment::build(raw_meta, raw_stats, dev_opts);
+
+        const uint32_t sw = conv_w ? conv_w : decoded.width;
+        const uint32_t sh = conv_h ? conv_h : decoded.height;
+        uint32_t w = sw, h = sh;
+        fit(sw, sh, 0u, uint64_t(std::max<jlong>(0, max_pixels)), w, h);
+        std::vector<float> rgb;
+        if (w != decoded.width || h != decoded.height) {
+            spk::android::resize_area_rgb(decoded.rgb, decoded.width, decoded.height, w, h, rgb);
+            std::vector<float>().swap(decoded.rgb);
+        } else {
+            rgb.swap(decoded.rgb);
+        }
+
+        uint32_t out_w = 0, out_h = 0;
+        if (!spk::android::export_tiled_jpeg444(
+                engine, rgb, w, h, params_json, look_state.active(), xf,
+                development.enabled() ? &development : nullptr,
+                jpeg_path, std::clamp(int(quality), 1, 100), icc, out_cancel, out_w, out_h, error)) {
+            fail("tiled RAW export: " + error); return 0;
+        }
+        return jlong((uint64_t(out_w) << 32) | out_h);
+    } catch (const spk::android::FloatDngCancelled&) {
+        fail("RAW open cancelled");
+    } catch (const std::bad_alloc&) {
+        fail("out of memory while exporting tiled RAW");
+    } catch (const std::exception& e) {
+        fail(std::string("tiled RAW export: ") + e.what());
+    } catch (...) {
+        fail("tiled RAW export: unknown failure");
+    }
+    return 0;
+}
+
+JNI_FN(jlong, exportTiledBitmapJpeg444V1)(JNIEnv* env, jobject, jlong engine_handle, jobject bitmap,
+                                         jstring space_j, jfloat headroom_stops, jstring params_j,
+                                         jfloatArray look_j, jfloatArray lut_j, jint lut_side, jfloat lut_strength,
+                                         jstring target_space_j, jstring jpeg_path_j, jint quality, jbyteArray icc_j) {
+    auto* engine = reinterpret_cast<spk_engine*>(engine_handle);
+    if (!engine_usable(engine)) { fail("tiled bitmap export: engine unavailable"); return 0; }
+    std::atomic<uint64_t> local_gen{0};
+    const spk::android::OutputCancel out_cancel(local_gen);
+    try {
+        AndroidBitmapInfo info{};
+        if (AndroidBitmap_getInfo(env, bitmap, &info) != ANDROID_BITMAP_RESULT_SUCCESS ||
+            (info.format != ANDROID_BITMAP_FORMAT_RGBA_8888 && info.format != ANDROID_BITMAP_FORMAT_RGBA_F16)) {
+            fail("tiled bitmap export: unsupported bitmap format"); return 0;
+        }
+        const std::string space = str(env, space_j);
+        const std::string params_json = str(env, params_j);
+        const std::string target_space = str(env, target_space_j);
+        const std::string jpeg_path = str(env, jpeg_path_j);
+        std::vector<uint8_t> icc;
+        if (icc_j) {
+            icc.resize(size_t(env->GetArrayLength(icc_j)));
+            if (!icc.empty()) env->GetByteArrayRegion(icc_j, 0, jsize(icc.size()), reinterpret_cast<jbyte*>(icc.data()));
+            if (env->ExceptionCheck()) { env->ExceptionClear(); fail("tiled bitmap export: cannot read ICC"); return 0; }
+        }
+        spk::android::OutputTransform xf;
+        std::string error;
+        if (!xf.fetch(engine, target_space, true, error)) {
+            fail("tiled bitmap export: " + error); return 0;
+        }
+        spk::android::LookState look_state;
+        if (!build_export_look_state(env, look_j, lut_j, lut_side, lut_strength, look_state, error)) {
+            fail("tiled bitmap export: " + error); return 0;
+        }
+        const spk::android::InputTransform in_xf(space);
+        const HighlightExpand expand(std::isfinite(headroom_stops) ? std::clamp(float(headroom_stops), 0.0f, 3.0f) : 0.0f);
+        std::vector<float> rgb(size_t(info.width) * info.height * 3);
+        {
+            PixelLock lock(env, bitmap);
+            if (!lock.ok) { fail("cannot lock bitmap pixels"); return 0; }
+            const auto* base = static_cast<const uint8_t*>(lock.pixels);
+            const uint32_t workers = std::min(4u, std::max(1u, std::thread::hardware_concurrency()));
+            if (info.format == ANDROID_BITMAP_FORMAT_RGBA_8888) {
+                run_rows(info.height, workers, [&](uint32_t y0, uint32_t y1) {
+                    for (uint32_t y = y0; y < y1; ++y) {
+                        const auto* src = base + size_t(y) * info.stride;
+                        float* dst = rgb.data() + size_t(y) * info.width * 3;
+                        for (uint32_t x = 0; x < info.width; ++x) {
+                            const uint32_t a = src[4 * x + 3];
+                            float c[3];
+                            if (a == 255 || a == 0) {
+                                for (int i = 0; i < 3; ++i) c[i] = in_xf.decode(src[4 * x + i], i);
+                            } else {
+                                for (int i = 0; i < 3; ++i) c[i] = in_xf.decode(std::min(1.0f, src[4 * x + i] / float(a)), i);
+                            }
+                            if (expand.active()) expand.apply(c[0], c[1], c[2]);
+                            in_xf.to_prophoto(c);
+                            dst[3 * x] = c[0]; dst[3 * x + 1] = c[1]; dst[3 * x + 2] = c[2];
+                        }
+                    }
+                });
+            } else {
+                const spk::android::F16LayoutV1 layout(info.width, info.height, info.stride, 0);
+                run_rows(info.height, workers, [&](uint32_t y0, uint32_t y1) {
+                    for (uint32_t y = y0; y < y1; ++y) {
+                        const auto* row = base + size_t(y) * info.stride;
+                        float* dst = rgb.data() + size_t(y) * info.width * 3;
+                        for (uint32_t x = 0; x < info.width; ++x) {
+                            float c[3] = {0, 0, 0};
+                            spk::android::decode_f16_sdr_pixel_v1(row + size_t(x) * 8, layout.alpha, c);
+                            for (int ch = 0; ch < 3; ++ch) c[ch] = in_xf.decode(c[ch], ch);
+                            if (expand.active()) expand.apply(c[0], c[1], c[2]);
+                            in_xf.to_prophoto(c);
+                            dst[3 * x] = c[0]; dst[3 * x + 1] = c[1]; dst[3 * x + 2] = c[2];
+                        }
+                    }
+                });
+            }
+        }
+        uint32_t out_w = 0, out_h = 0;
+        if (!spk::android::export_tiled_jpeg444(
+                engine, rgb, info.width, info.height, params_json, look_state.active(), xf,
+                nullptr, jpeg_path, std::clamp(int(quality), 1, 100), icc, out_cancel, out_w, out_h, error)) {
+            fail("tiled bitmap export: " + error); return 0;
+        }
+        return jlong((uint64_t(out_w) << 32) | out_h);
+    } catch (const std::bad_alloc&) {
+        fail("out of memory while exporting tiled image");
+    } catch (const std::exception& e) {
+        fail(std::string("tiled bitmap export: ") + e.what());
+    } catch (...) {
+        fail("tiled bitmap export: unknown failure");
+    }
+    return 0;
 }
