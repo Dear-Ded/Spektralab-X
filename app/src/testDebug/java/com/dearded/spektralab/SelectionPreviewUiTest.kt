@@ -14,6 +14,7 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
 import com.github.takahirom.roborazzi.captureRoboImage
@@ -99,7 +100,7 @@ class SelectionPreviewUiTest {
                 StyleStrip(state, true, preview = { requests += it; null }) { picked = it.applyTo(state.edit, catalog) }
             } }
         }
-        compose.onNodeWithText("相机直出").performClick()
+        compose.onNodeWithText("相机直出").performScrollTo().performClick()
         compose.waitForIdle()
         // A LazyRow only composes the first visible camera style in this small catalogue.
         compose.onNodeWithText("暖肤人像").performClick()

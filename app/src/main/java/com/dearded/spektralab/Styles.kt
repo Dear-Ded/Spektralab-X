@@ -501,12 +501,6 @@ private fun StyleStripContent(
                 TextCard(selected = false, title = tr("+ 存为风格"), subtitle = "",
                     enabled = enabled) { naming = true }
             }
-            item(key = "_scan_qr") {
-                TextCard(selected = false, title = tr("扫码配方卡"), subtitle = "",
-                    enabled = enabled) {
-                    scanQrCardLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                }
-            }
         }
         // 最近编辑: another photo's settings onto this one; border and RAW white balance stay this photo's.
         if (!searching && group == EDITS_GROUP) items(recentEdits, key = { "_edit_" + it.first.id }) { (f, car) ->
@@ -546,6 +540,14 @@ private fun StyleStripContent(
                     }
                 }
             )
+        }
+        if (!searching && group == MINE_GROUP) {
+            item(key = "_scan_qr") {
+                TextCard(selected = false, title = tr("扫码配方卡"), subtitle = "",
+                    enabled = enabled) {
+                    scanQrCardLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                }
+            }
         }
     }
     if (naming) {
