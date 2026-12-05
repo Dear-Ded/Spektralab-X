@@ -148,7 +148,7 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 internal fun ProvideDarkroomAssistant(editor: EditorViewModel, content: @Composable () -> Unit) {
-    if (!BuildConfig.DEBUG || !assistantBuildAllowed) {
+    if (!assistantBuildAllowed) {
         content()
         return
     }

@@ -752,7 +752,7 @@ class EditorViewModel internal constructor(private val app: Application, startEn
             val save = AdvisorSave(receipt, checkNotNull(editorStateSnapshot()))
             advisorSave = save
             val target = if (save.snapshot.frameId == null) SaveTarget.EDITOR_STATE else SaveTarget.SIDECAR
-            val record: ((SaveReceipt) -> Unit)? = if (BuildConfig.DEBUG && learnAdoption) {
+            val record: ((SaveReceipt) -> Unit)? = if (learnAdoption) {
                 val preferences = assistantPreferences
                 preferences.capture(entry, candidate, verified, receipt, target)
                     ?.also(history::attachAdoption)?.let { pending -> { saved -> preferences.record(pending, saved) } }
@@ -962,7 +962,7 @@ class EditorViewModel internal constructor(private val app: Application, startEn
     }
 
     private fun updateHistoryAdoption(move: HistoryMove?, adoption: PendingAssistantAdoption?) {
-        if (!BuildConfig.DEBUG || adoption == null) return
+        if (adoption == null) return
         when (checkNotNull(move)) {
             HistoryMove.UNDO -> assistantPreferences.undo(adoption)
             HistoryMove.REDO -> assistantPreferences.redo(adoption) {

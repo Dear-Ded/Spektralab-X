@@ -148,11 +148,18 @@ fun LightTableScreen(
             selecting = selecting,
             onBack = { if (selecting) table.clearSelection() else onBack() },
             trailing = {
-                if (selecting) QuietButton(tr("全选")) { table.selectAll(visible.map { it.id }) }
+                if (selecting) {
+                    QuietButton(tr("全选")) { table.selectAll(visible.map { it.id }) }
+                } else if (visible.isNotEmpty()) {
+                    QuietButton(
+                        if (state.curating) tr("分析中…") else tr("AI 选片"),
+                        enabled = !state.curating && state.importing == 0,
+                    ) { table.aiCurateFrames(visible) }
+                }
             },
         )
         // Reading photos in: the working bar under the head, never a halo round a photo (UI2.md 1.1).
-        if (state.importing > 0) AuraBar(Modifier.padding(top = top))
+        if (state.importing > 0 || state.curating) AuraBar(Modifier.padding(top = top))
 
         Box(Modifier.align(Alignment.BottomCenter)) {
             if (frames.isNotEmpty()) {
@@ -162,7 +169,13 @@ fun LightTableScreen(
             }
             AnimatedVisibility(selecting, enter = barIn(), exit = barOut()) {
                 val chosen = visible.filter { it.id in state.selection }
+                val editorVm: EditorViewModel = androidx.lifecycle.viewmodel.compose.viewModel()
+                val editorUi by editorVm.ui.collectAsState()
                 FloatingBar(scroll = true) {
+                    QuietButton(tr("AI 选片"), enabled = !state.curating) { table.aiCurateFrames(chosen) }
+                    QuietButton(tr("整卷统一"), enabled = !state.curating && chosen.size >= 2) {
+                        table.aiNormalizeRollContinuity(chosen, editorUi.catalog)
+                    }
                     selectionActions(chosen)
                     QuietButton(tr("移出观片台"), onClick = table::removeSelected)
                 }

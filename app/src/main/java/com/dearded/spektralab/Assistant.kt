@@ -74,8 +74,8 @@ import kotlin.math.roundToInt
  * Internal builds only ([assistantBuildAllowed]).
  */
 
-/** The assistant exists in internal (debug) builds only; tests may turn it off to check the public build. */
-@Volatile internal var assistantBuildAllowed: Boolean = BuildConfig.DEBUG
+/** Enabled by default across builds; UI tests may toggle it off to verify gated states. */
+@Volatile internal var assistantBuildAllowed: Boolean = true
 
 /** The session behind the panel, provided where the editor is built; null = no assistant at all. */
 internal val LocalAssistant = staticCompositionLocalOf<AssistantPort?> { null }

@@ -246,6 +246,7 @@ fun EditorScreen(vm: EditorViewModel, preview: suspend (Edit) -> android.graphic
 
     val nav = remember { EditorNav() }
     var showChanges by remember { mutableStateOf(false) }
+    var showDirector by remember { mutableStateOf(false) }
     // The light table's view model is the activity's, so its 复制调整 is visible here too.
     val table: LightTableViewModel = androidx.lifecycle.viewmodel.compose.viewModel()
     val tableState by table.state.collectAsState()
@@ -330,6 +331,11 @@ fun EditorScreen(vm: EditorViewModel, preview: suspend (Edit) -> android.graphic
                         }
                         DropdownMenu(expanded = moreMenu, onDismissRequest = { moreMenu = false }) {
                             DropdownMenuItem(text = { Text(tr("观片台")) }, onClick = { moreMenu = false; onLightTable() })
+                            if (assistantBuildAllowed) DropdownMenuItem(
+                                text = { Text(tr("AI 光谱暗房导演")) },
+                                enabled = ui.hasImage && !ui.exporting,
+                                onClick = { moreMenu = false; showDirector = true },
+                            )
                             DropdownMenuItem(text = { Text(tr("修改记录")) }, enabled = ui.hasImage,
                                 onClick = { moreMenu = false; showChanges = true })
                             // 粘贴调整 (ui2_snapseed.md 5): what 观片台's 复制调整 took, by group.
@@ -366,7 +372,7 @@ fun EditorScreen(vm: EditorViewModel, preview: suspend (Edit) -> android.graphic
                     Preview(ui, Modifier.weight(1f).fillMaxHeight().onGloballyPositioned { photoBounds = it.boundsInWindow() }, onDetail = { vm.loadDetail() }, onOpen = { openMenu = true },
                         onLightTable = onLightTable, chrome = barsShown, onToggleChrome = toggleChrome, sliderDragging = { dragging },
                         cropMode = nav.tab == 4, onCropEdit = vm::update, onCropInteracting = vm::setInteracting)
-                    if (ui.hasImage) Controls(ui, vm, saveButton, true, {}, Modifier.width(360.dp).fillMaxHeight().chrome(showChrome), preview)
+                    if (ui.hasImage) Controls(ui, vm, saveButton, true, {}, Modifier.width(360.dp).fillMaxHeight().chrome(showChrome), preview, onOpenDirector = { showDirector = true })
                 }
             } else {
                 Column(Modifier.fillMaxSize()) {
@@ -464,7 +470,7 @@ fun EditorScreen(vm: EditorViewModel, preview: suspend (Edit) -> android.graphic
                             Box(Modifier.width(36.dp).height(4.dp).background(Palette.Outline, RoundedCornerShape(2.dp)))
                         }
                         Controls(ui, vm, saveButton, panelOpen, { panelLevel = if (it) maxOf(1, panelLevel) else 0 },
-                            Modifier.fillMaxWidth().weight(1f), preview)
+                            Modifier.fillMaxWidth().weight(1f), preview, onOpenDirector = { showDirector = true })
                     }
                 }
             }
@@ -513,6 +519,16 @@ fun EditorScreen(vm: EditorViewModel, preview: suspend (Edit) -> android.graphic
     }
 
     if (showSettings) SettingsScreen(ui, vm) { showSettings = false }
+    if (showDirector && ui.hasImage) {
+        val assistantPort = LocalAssistant.current
+        SpektraDirectorSheet(
+            ui = ui,
+            vm = vm,
+            preview = preview,
+            onOpenSettings = { assistantPort?.openSettings() ?: run { showSettings = true } },
+            onDismiss = { showDirector = false },
+        )
+    }
     val copied = tableState.copied
     val pasteSrc = ui.source
     if (showPaste && copied != null && pasteSrc != null) PasteSheet(
@@ -891,6 +907,7 @@ private fun Controls(
     ui: UiState, vm: EditorViewModel, save: @Composable () -> Unit,
     open: Boolean, onOpen: (Boolean) -> Unit, modifier: Modifier,
     preview: suspend (Edit) -> android.graphics.Bitmap?,
+    onOpenDirector: () -> Unit = {},
 ) {
     // Held by the screen (ChangesSheet.kt), so 修改记录 can open an entry at its step.
     val nav = LocalEditorNav.current
@@ -920,6 +937,9 @@ private fun Controls(
                             PanelHeader(
                                 title = tr("风格"),
                                 summary = if (e.noFilm) tr("原图") else ui.catalog.film(e.film)?.label.orEmpty(),
+                                action = if (assistantBuildAllowed) ({
+                                    QuietButton(tr("AI 光谱导演"), enabled) { onOpenDirector() }
+                                }) else null,
                             )
                         StyleStrip(ui, enabled, onEdit = vm::update, onNone = vm::clearStyle, preview = preview) { vm.applyStyle(it) }
                         PresetRow(ui, vm, enabled)

@@ -40,7 +40,7 @@ class AssistantRootBindingTest {
     }
 
     @After fun close() {
-        assistantBuildAllowed = BuildConfig.DEBUG
+        assistantBuildAllowed = true
         compose.runOnIdle { store.clear() }
     }
 

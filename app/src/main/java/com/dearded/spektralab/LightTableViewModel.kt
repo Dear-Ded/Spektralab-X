@@ -4,6 +4,7 @@ import android.app.Application
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.dearded.spektralab.advisor.director.RollCurationEngine
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -39,6 +40,7 @@ data class TableState(
     val copied: CopiedLook? = null,
     /** The groups 粘贴 carries, as last chosen. */
     val pasteGroups: Set<LookGroup> = LookGroup.entries.toSet() - LookGroup.BORDER,
+    val curating: Boolean = false,
     val message: String? = null,
 )
 
@@ -417,6 +419,89 @@ class LightTableViewModel(private val app: Application) : AndroidViewModel(app) 
             filmLabel = if (edit.noFilm) "" else ui.catalog.film(edit.film)?.label ?: "",
             wideGamut = ui.wideGamut, highlightStops = ui.highlightStops,
         )
+    }
+
+    /**
+     * AI 选片: analyzes thumbnails across [targets], clustering burst duplicates (`dHash`),
+     * rejecting dark/blown/blurry shots, and marking sharp well-exposed shots as Picks (4-5★).
+     */
+    fun aiCurateFrames(targets: List<Frame>) {
+        if (targets.isEmpty() || _state.value.curating) return
+        _state.update { it.copy(curating = true) }
+        viewModelScope.launch {
+            try {
+                val decisions = withContext(Dispatchers.Default) {
+                    val metrics = targets.mapNotNull { frame ->
+                        val bmp = Thumbnails.load(app, frame, 256) ?: return@mapNotNull null
+                        if (bmp.isRecycled) null else RollCurationEngine.measureBitmap(frame.id, bmp)
+                    }
+                    RollCurationEngine.curateRoll(metrics)
+                }
+                if (decisions.isEmpty()) {
+                    show(tr("未能读取缩略图，请稍后重试"))
+                    return@launch
+                }
+                withContext(Dispatchers.IO) {
+                    for (d in decisions) {
+                        store.rate(setOf(d.id), d.pick, d.stars)
+                    }
+                }
+                val picks = decisions.count { it.pick > 0 }
+                val dupes = decisions.count { it.duplicateOf != null }
+                val rejects = decisions.count { it.pick < 0 }
+                show(tr("AI 选片完成：推荐 {0} 张 · 连拍归并 {1} 张 · 淘汰 {2} 张", picks, dupes, rejects))
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                show(tr("AI 选片失败：{0}", e.message.orEmpty()))
+            } finally {
+                _state.update { it.copy(curating = false) }
+            }
+        }
+    }
+
+    /**
+     * 整卷曝光与色温统一: harmonizes per-frame exposure and enlarger Y/M filtration across
+     * [targets] toward the roll's median luminance & illuminant for cohesive lab printing.
+     */
+    fun aiNormalizeRollContinuity(targets: List<Frame>, catalog: Catalog) {
+        if (targets.size < 2 || _state.value.curating) {
+            if (targets.size < 2) show(tr("至少需要 2 张照片才能进行整卷统一"))
+            return
+        }
+        _state.update { it.copy(curating = true) }
+        viewModelScope.launch {
+            try {
+                val deltas = withContext(Dispatchers.Default) {
+                    val metrics = targets.mapNotNull { frame ->
+                        val bmp = Thumbnails.load(app, frame, 256) ?: return@mapNotNull null
+                        if (bmp.isRecycled) null else RollCurationEngine.measureBitmap(frame.id, bmp)
+                    }
+                    RollCurationEngine.computeRollContinuity(metrics)
+                }
+                if (deltas.isEmpty()) {
+                    show(tr("未能读取缩略图，请稍后重试"))
+                    return@launch
+                }
+                val settingsPrefs = app.getSharedPreferences("settings", 0)
+                val defaultEdit = NewPhotoDefaults.startingEdit(catalog, settingsPrefs)
+                withContext(Dispatchers.IO) {
+                    for (delta in deltas) {
+                        val existing = store.sidecar(delta.id)
+                        val base = existing?.edit ?: defaultEdit
+                        val harmonized = catalog.normalize(RollCurationEngine.applyContinuityToEdit(base, delta))
+                        store.saveEdit(delta.id, harmonized, existing?.wbK ?: 0.0, existing?.wbTint ?: 0.0)
+                    }
+                }
+                show(tr("已完成 {0} 张整卷曝光与色温统一", deltas.size))
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                show(tr("整卷统一失败：{0}", e.message.orEmpty()))
+            } finally {
+                _state.update { it.copy(curating = false) }
+            }
+        }
     }
 
     // --- messages -------------------------------------------------------------------

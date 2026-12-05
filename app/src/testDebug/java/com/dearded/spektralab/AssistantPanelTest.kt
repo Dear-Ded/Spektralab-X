@@ -44,7 +44,7 @@ class AssistantPanelTest {
         animatorScale(0f)
     }
     @After fun restore() {
-        assistantBuildAllowed = BuildConfig.DEBUG
+        assistantBuildAllowed = true
         animatorScale(1f)
     }
 
