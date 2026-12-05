@@ -58,6 +58,10 @@ internal fun changesOf(e: Edit, catalog: Catalog): List<Change> {
     val out = mutableListOf<Change>()
     // A new photo opens on 无 (Edit.NONE): a film, a paper or the film's effects are each a change.
     val positive = catalog.film(e.film)?.positive == true
+    if (e.negativeScan)
+        out += Change(tr("底片翻拍反转"), if (e.negativeScanMode == NegativeScanMode.BW) tr("黑白底片反转") else tr("彩色负片去橙罩"), 1, step = 0) {
+            it.copy(negativeScan = false, negativeScanMode = NegativeScanMode.COLOR_C41, negativeScanContrast = 1.0)
+        }
     if (e.rawDevelopmentChanged)
         out += Change(tr("RAW 显影"), if (e.rawDevelopment == RawDevelopmentMode.STANDARD_V1) tr("标准显色") else tr("线性显示"), 1, step = 0) {
             it.copy(rawDevelopment = RawDevelopmentMode.NEUTRAL, rawAutoExposure = true, rawExposureEv = 0.0)

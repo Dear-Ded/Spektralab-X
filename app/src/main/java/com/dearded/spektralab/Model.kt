@@ -98,6 +98,10 @@ data class Edit(
     val rawAutoExposure: Boolean = true,
     /** Applied before the RAW display curve, independent of film and Layer 2 exposure. */
     val rawExposureEv: Double = 0.0,
+    /** Physical camera/scanner negative inversion (C-41 orange-mask removal or B&W densitometric inversion). */
+    val negativeScan: Boolean = false,
+    val negativeScanMode: NegativeScanMode = NegativeScanMode.COLOR_C41,
+    val negativeScanContrast: Double = 1.0,
     /**
      * 相纸「无」on a negative: the Digital Intermediate (RFC-028), the negative
      * with its mask removed and reversed on its own neutral curve, shown
@@ -212,6 +216,11 @@ data class Edit(
     /** 胶片效果「无」: no grain, halation (and with it the scatter), glare or scanner sharpening. */
     val effectsNone: Boolean get() = !grainActive && !halationActive && !glareActive && unsharpAmount == 0.0
     val rawDevelopmentChanged: Boolean get() = rawDevelopment != RawDevelopmentMode.NEUTRAL || !rawAutoExposure || rawExposureEv != 0.0
+    val negativeScanChanged: Boolean get() = negativeScan || negativeScanMode != NegativeScanMode.COLOR_C41 || negativeScanContrast != 1.0
+    fun sameNegativeScanAs(previous: Edit): Boolean =
+        negativeScan == previous.negativeScan &&
+            (!negativeScan || (negativeScanMode == previous.negativeScanMode &&
+                kotlin.math.abs(negativeScanContrast - previous.negativeScanContrast) <= 1e-6))
     fun requiresRawDevelopmentSource(source: SourceInfo?) = source?.kind == "raw" && noFilm &&
         rawDevelopment == RawDevelopmentMode.STANDARD_V1 && !source.rawStatsReady
 
@@ -331,6 +340,9 @@ data class Edit(
          */
         private val EXTRA_FIELDS: List<Pair<String, (Edit) -> Any>> = listOf(
             "scene_curve" to { e: Edit -> e.sceneCurve.wire },
+            "x_negative_scan" to { e: Edit -> e.negativeScan },
+            "x_negative_mode" to { e: Edit -> e.negativeScanMode.wire },
+            "x_negative_contrast" to { e: Edit -> e.negativeScanContrast.coerceIn(0.4, 2.5) },
             "preflash_exposure" to { e: Edit -> e.preflash.coerceIn(0.0, 1.0) },
             "density_curve_gamma" to { e: Edit -> e.negativeGamma.coerceIn(0.2, 4.0) },
             "halation_boost_ev" to { e: Edit -> e.highlightBoostEv.coerceIn(0.0, 8.0) },
@@ -418,6 +430,11 @@ data class Edit(
             rawAutoExposure = p.optBoolean("x_raw_auto_exposure", true),
             rawExposureEv = p.optDouble("x_raw_exposure_ev", 0.0).also {
                 require(it.isFinite() && it in -8.0..8.0) { "Invalid RAW exposure" }
+            },
+            negativeScan = p.optBoolean("x_negative_scan", DEFAULT.negativeScan),
+            negativeScanMode = NegativeScanMode.fromWire(p.optString("x_negative_mode", DEFAULT.negativeScanMode.wire)),
+            negativeScanContrast = p.optDouble("x_negative_contrast", DEFAULT.negativeScanContrast).also {
+                require(it.isFinite() && it in 0.4..2.5) { "Invalid negative scan contrast" }
             },
             digitalIntermediate = p.optBoolean("digital_intermediate",
                 if (p.has("film_stock")) false else fallback.digitalIntermediate),

@@ -182,7 +182,7 @@ class FrameStore internal constructor(private val context: Context) {
             entries
         }.getOrDefault(emptyList())
         val held = heldGrants()
-        _frames.value = list.map { it.copy(persisted = Uri.parse(it.uri).scheme == "file" || it.uri in held) }
+        _frames.value = list.map { it.copy(persisted = Uri.parse(it.uri).scheme == "file" || isCoveredByHeldGrants(it.uri, held)) }
     }
 
     fun byId(id: String) = _frames.value.firstOrNull { it.id == id }
@@ -338,8 +338,9 @@ class FrameStore internal constructor(private val context: Context) {
             val byId = _frames.value.associateByTo(LinkedHashMap()) { it.id }
             val idByUri = HashMap<String, String>()
             byId.values.forEach { idByUri.putIfAbsent(it.uri, it.id) }
+            val held = heldGrants()
             for (described in incoming) {
-                val persisted = described.persisted || runCatching {
+                val persisted = described.persisted || isCoveredByHeldGrants(described.uri, held) || runCatching {
                     context.contentResolver.takePersistableUriPermission(
                         Uri.parse(described.uri), Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 }.isSuccess
@@ -473,6 +474,9 @@ class FrameStore internal constructor(private val context: Context) {
     }
 
     companion object {
+        internal fun isCoveredByHeldGrants(uri: String, held: Set<String>): Boolean =
+            uri in held || held.any { grant -> grant.contains("/tree/") && uri.startsWith("$grant/document/") }
+
         @Volatile private var instance: FrameStore? = null
         fun of(context: Context): FrameStore =
             instance ?: synchronized(this) { instance ?: FrameStore(context.applicationContext).also { instance = it } }
@@ -512,6 +516,7 @@ fun pasteLook(target: Sidecar, frame: Frame, from: CopiedLook, groups: Set<LookG
     if (LookGroup.FILM_PAPER in groups) e = e.copy(
         film = s.film, paper = s.paper, scanFilm = s.scanFilm, filmFormatMm = s.filmFormatMm,
         noFilm = s.noFilm, digitalIntermediate = s.digitalIntermediate,
+        negativeScan = s.negativeScan, negativeScanMode = s.negativeScanMode, negativeScanContrast = s.negativeScanContrast,
         printExposure = s.printExposure, yShift = s.yShift, mShift = s.mShift,
     )
     if (LookGroup.EXPOSURE in groups) e = e.copy(autoExposure = s.autoExposure, aeMethod = s.aeMethod, exposureEv = s.exposureEv, sceneCurve = s.sceneCurve).let {

@@ -41,6 +41,7 @@ data class TableState(
     /** The groups 粘贴 carries, as last chosen. */
     val pasteGroups: Set<LookGroup> = LookGroup.entries.toSet() - LookGroup.BORDER,
     val curating: Boolean = false,
+    val watchFolder: String? = null,
     val message: String? = null,
 )
 
@@ -86,9 +87,21 @@ class LightTableViewModel(private val app: Application) : AndroidViewModel(app) 
 
     /** 手动装卷: the user's own rolls, which win over the automatic ones. */
     val manualRolls = ManualRolls.of(app)
+    private val watchManager = WatchFolderManager(app, prefs)
 
     init {
-        viewModelScope.launch(Dispatchers.IO) { store.load(); manualRolls.load() }
+        _state.update { it.copy(watchFolder = watchManager.boundFolderName()) }
+        viewModelScope.launch(Dispatchers.IO) {
+            store.load()
+            manualRolls.load()
+            if (watchManager.boundUri() != null) {
+                runCatching { watchManager.scanAndImport(store) }.getOrNull()?.let { res ->
+                    if (res.added > 0) {
+                        show(tr("已从监听目录「{0}」自动入卷 {1} 张新照片", res.folderName, res.added))
+                    }
+                }
+            }
+        }
     }
 
     // --- manual rolls -------------------------------------------------------------
@@ -502,6 +515,41 @@ class LightTableViewModel(private val app: Application) : AndroidViewModel(app) 
                 _state.update { it.copy(curating = false) }
             }
         }
+    }
+
+    // --- watch folder auto-import ---------------------------------------------------
+
+    fun bindWatchFolder(treeUri: Uri?) {
+        if (treeUri == null) return
+        viewModelScope.launch {
+            val name = withContext(Dispatchers.IO) { watchManager.bind(treeUri) }
+            _state.update { it.copy(watchFolder = name) }
+            scanWatchFolder(manual = true)
+        }
+    }
+
+    fun scanWatchFolder(manual: Boolean = true) {
+        if (watchManager.boundUri() == null) return
+        viewModelScope.launch {
+            try {
+                val res = withContext(Dispatchers.IO) { watchManager.scanAndImport(store) } ?: return@launch
+                if (res.added > 0) {
+                    show(tr("已从监听目录「{0}」自动入卷 {1} 张新照片", res.folderName, res.added))
+                } else if (manual) {
+                    show(tr("监听目录「{0}」暂无新照片", res.folderName))
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (manual) show(tr("目录扫描失败：{0}", e.message.orEmpty()))
+            }
+        }
+    }
+
+    fun clearWatchFolder() {
+        watchManager.unbind()
+        _state.update { it.copy(watchFolder = null) }
+        show(tr("已取消目录自动入卷"))
     }
 
     // --- messages -------------------------------------------------------------------

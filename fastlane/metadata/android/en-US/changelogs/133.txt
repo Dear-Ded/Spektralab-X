@@ -1,0 +1,3 @@
+Added Spektra AI Director: on-device Zone System metering, 1-tap Auto Printer Lights, 3-strip contact sheet, 3D Optimal Transport reference film matching, and optional cloud VLM refinement.
+Added 50 MP tiled overlap export on 128 MiB GPUs, instant 5-zone 1:1 Loupe ROI, and batched Vulkan compute submissions.
+Added C-41/B&W negative scan inversion, smartphone Auto-IDT, WYSIWYG CAM16 gamut preview, pinch-pan crop, AI roll curation, watch-folder auto-import, and Adreno 830 / new RAW camera fixes.

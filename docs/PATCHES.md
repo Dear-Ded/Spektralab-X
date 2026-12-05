@@ -77,6 +77,8 @@ All changes to the upstream engine live here as unified diffs, applied in name o
 
 0060 将胶片和印放阶段的成员函数指针读取与调用分成两步，保留阶段顺序和运行函数，消除 GCC 11 sanitizer 在原组合表达式上的越界索引诊断。GCC 11 / Clang 14 的 42 项真实失败恢复检查通过；不把这一结果泛化为编译器缺陷证明。Alpha 7 全量重放与 CI 输出对照见 [审查记录](ALPHA7_AUDIT_2026-11-14.md)。GPT（OpenAI）共创。
 
+0061–0066 后续补充：`0061` 合并自动测光单遍统计扫描；`0062` 开放 DIR 耦合剂扩散参数；`0063` 补齐 Fujifilm X-E5 相机标定；`0064` 在 IIR 分块调度的 chunk 边界补齐取消检查；`0065` 将 Vulkan 1D dispatch 分块上限从 `2^24` 收紧至 `65,280 * 256`（消除骁龙 8 Elite / Adreno 830 上 `groupCountX > 65535` 的 16 位截断回绕）并补齐全部计算着色器的边界防护与重新编译 SPIR-V；`0066` 引入带孤儿 Fence 生命周期保护的 Vulkan 批量计算提交（默认每批最多 16 次 dispatch 合并提交一次 `vkQueueSubmit`，可通过 `SPEKTRAFILM_VULKAN_BATCH` 配置）以及 `spk::view::read_source_rect` 局部源平面子矩形读回，支撑 50 MP 分块重叠导出与毫秒级 1:1 局部放大镜。66 个引擎补丁零 fuzz 重放通过。
+
 本轮上游递归边界与核近似的独立复核见
 [`ENGINE_ALGORITHM_RESEARCH.md`](ENGINE_ALGORITHM_RESEARCH.md)；0052 只接入默认关闭的 Vulkan 边界候选。
 
@@ -103,6 +105,11 @@ LibRaw 固定在 0.22.2（与上游宿主一致）。`app/src/main/cpp/CMakeList
 | `0027-crx-defined-quantizer-arithmetic` | 本项目，保留 0020 的维护版负索引规则 | 明确量化移位和残差乘法的范围，使用 64 位中间值，拒绝超出可表示范围的 QP，修复未定义移位与有符号溢出。真实 CRX 实现与独立 oracle 的 1,515 案例在三种编译器 sanitizer 下通过。GPT（OpenAI）共创。 |
 | `0028-phaseone-s-bitstream-bounds` | 本项目 | 将长度按字节计算，在读取前检查 EOF，以字节指针和有界 memcpy 处理未对齐及最后不足四字节的输入；修复 32 位 mask 和解码算术溢出。16,235 项实际位流检查通过。GPT（OpenAI）共创。 |
 | `0029-olympus-bitstream-bounds` | 本项目 | 使用有界位宽 mask，校验补充读取、残差位宽和编码标签，拒绝截断输入。44 项真实位流边界检查通过。详见 [Alpha 7 审查](ALPHA7_AUDIT_2026-11-14.md)。GPT（OpenAI）共创。 |
+| `0030-canon-r6-mark-iii-color` | 上游 LibRaw / DNG 标定回移 | 新增 Canon EOS R6 Mark III 色彩矩阵、黑电平与裁剪框支持。 |
+| `0031-nikon-z5-ii-color` | 上游 LibRaw / DNG 标定回移 | 新增 Nikon Z5 II 色彩矩阵与解码参数支持。 |
+| `0032-canon-r50-v-color-data` | 上游 LibRaw / DNG 标定回移 | 新增 Canon EOS R50 V 色彩矩阵与传感器标定数据。 |
+| `0033-nikon-z5-ii-he-signature` | 本项目 | 识别 Nikon Z5 II 高效压缩（HE / HE*）NEF 签名并返回明确的不支持诊断，避免误判损坏。 |
+| `0034-sony-arw6-defined-integer-math` | 本项目 | 将 `sony_arw6.cpp` 中的有符号左移与量化残差运算改为无符号/宽整数定义算术，消除极端样本下的 C++ 未定义行为（UB）。 |
 
 `crx.cpp` 在固定归档中为 CRLF。CMake 仅规范构建复制件的换行，再应用 LF 补丁；
 该操作版本计入 stamp，不修改 pristine 依赖。本轮 ARM64 NDK 构建已重新应用整个 LibRaw 补丁集并通过编译。

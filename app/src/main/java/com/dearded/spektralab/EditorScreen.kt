@@ -950,7 +950,7 @@ private fun Controls(
                             val d = Edit()
                             val positive = ui.catalog.film(e.film)?.positive == true
                             val stepEdited = listOf(
-                                !e.noFilm || e.filmFormatMm != d.filmFormatMm,
+                                !e.noFilm || e.filmFormatMm != d.filmFormatMm || e.negativeScan,
                                 !e.noFilm && !e.paperNone(positive),
                                 !e.autoExposure || e.exposureEv != 0.0 || !e.sceneCurve.isIdentity || e.printExposure != 1.0 || e.yShift != 0.0 || e.mShift != 0.0,
                                 !e.effectsNone || e.scatterAmount != d.scatterAmount || e.couplersAmount != d.couplersAmount ||
@@ -961,12 +961,41 @@ private fun Controls(
                             PanelHeader(
                                 title = tr("胶片"),
                                 // Collapsed state at a glance (upstream SectionHeader): film · paper · exposure.
-                                summary = listOfNotNull(if (e.noFilm) tr("无胶卷") else ui.catalog.film(e.film)?.label,
+                                summary = listOfNotNull(
+                                    if (e.negativeScan) tr("底片反转") else null,
+                                    if (e.noFilm) tr("无胶卷") else ui.catalog.film(e.film)?.label,
                                     if (e.noFilm) null else if (e.scanFilm) tr("直接扫描") else if (e.digitalIntermediate) tr("数字中间片") else ui.catalog.paper(e.paper)?.label,
                                     if (e.exposureEv != 0.0) String.format(java.util.Locale.ROOT, "%+.1f EV", e.exposureEv) else null,
                                 ).joinToString(" · "),
                             )
                             DevelopSteps(step, stepEdited, enabled) { step = it }
+                            SwitchRow(tr("底片翻拍反转"), e.negativeScan, enabled) { on ->
+                                vm.update(e.copy(negativeScan = on))
+                            }
+                            if (e.negativeScan) {
+                                Segmented(
+                                    options = listOf(tr("彩色负片去橙罩"), tr("黑白底片反转")),
+                                    selected = if (e.negativeScanMode == NegativeScanMode.COLOR_C41) 0 else 1,
+                                    enabled = enabled,
+                                ) { idx ->
+                                    vm.update(e.copy(negativeScanMode = if (idx == 0) NegativeScanMode.COLOR_C41 else NegativeScanMode.BW))
+                                }
+                                GroupLabel(tr("反转反差"))
+                                val negContrasts = listOf(
+                                    tr("柔和") to 0.85,
+                                    tr("标准") to 1.00,
+                                    tr("通透") to 1.15,
+                                    tr("高反差") to 1.35,
+                                )
+                                Segmented(
+                                    options = negContrasts.map { it.first },
+                                    selected = negContrasts.indexOfFirst { kotlin.math.abs(e.negativeScanContrast - it.second) < 0.05 }.coerceAtLeast(1),
+                                    enabled = enabled,
+                                ) { idx ->
+                                    vm.update(e.copy(negativeScanContrast = negContrasts[idx].second))
+                                }
+                                Hint(tr("自动采样片基最低密度去除 C-41 橙色色罩，长按画布可对比原始底片。"))
+                            }
                             if (e.noFilm && ui.source?.kind == "raw") {
                                 GroupLabel(tr("RAW 显影"))
                                 Segmented(options = listOf(tr("线性显示"), tr("标准显色（实验）")),
@@ -1468,7 +1497,7 @@ private fun Controls(
             val fresh = Edit()
             val entryEdited = listOf(
                 false,
-                e.film != fresh.film || e.paper != fresh.paper || e.scanFilm != fresh.scanFilm ||
+                e.film != fresh.film || e.paper != fresh.paper || e.scanFilm != fresh.scanFilm || e.negativeScan ||
                     e.filmFormatMm != fresh.filmFormatMm || !e.autoExposure || e.exposureEv != 0.0 || !e.sceneCurve.isIdentity || e.rawDevelopmentChanged ||
                     e.printExposure != 1.0 || e.yShift != 0.0 || e.mShift != 0.0,
                 e.look != Look.NEUTRAL,

@@ -26,6 +26,7 @@
 #include <utility>
 #include "output_cancel.hpp"
 #include "raw_development.hpp"
+#include "negative_inversion.hpp"
 
 #include "json.hpp"
 #include "pipeline/view.hpp"
@@ -39,6 +40,9 @@ constexpr const char* kNoFilmKey = "x_no_film";
 constexpr const char* kRawDevelopmentKey = "x_raw_development";
 constexpr const char* kRawAutoExposureKey = "x_raw_auto_exposure";
 constexpr const char* kRawExposureKey = "x_raw_exposure_ev";
+constexpr const char* kNegativeScanKey = "x_negative_scan";
+constexpr const char* kNegativeModeKey = "x_negative_mode";
+constexpr const char* kNegativeContrastKey = "x_negative_contrast";
 
 // What the JNI needs to know about a session's params to pick its render.
 struct ViewFlags {
@@ -46,6 +50,7 @@ struct ViewFlags {
     bool di_switch = false;   // digital_intermediate, as last sent
     bool scan = false;        // scan_film, as last sent; it wins over the DI
     RawDevelopmentOptions raw_development{false, true, 0.0f};
+    NegativeScanOptions negative_scan{false, false, 1.0f};
     // The app clears digital_intermediate on a slide (Catalog.normalize), so
     // the switch and scan_film alone say whether the engine prints a DI.
     bool di() const { return di_switch && !scan; }
@@ -58,6 +63,9 @@ inline bool take_app_keys(std::string& json, ViewFlags& flags, std::string& erro
         json.find(kRawDevelopmentKey) == std::string::npos &&
         json.find(kRawAutoExposureKey) == std::string::npos &&
         json.find(kRawExposureKey) == std::string::npos &&
+        json.find(kNegativeScanKey) == std::string::npos &&
+        json.find(kNegativeModeKey) == std::string::npos &&
+        json.find(kNegativeContrastKey) == std::string::npos &&
         json.find("digital_intermediate") == std::string::npos &&
         json.find("scan_film") == std::string::npos) return true;
     spk::Json parsed;
@@ -89,10 +97,32 @@ inline bool take_app_keys(std::string& json, ViewFlags& flags, std::string& erro
         }
         next.raw_development.exposure_ev = float(ev);
     }
+    if (parsed.has(kNegativeScanKey)) {
+        const auto& value = parsed.at(kNegativeScanKey);
+        if (!value.is_bool()) { error = "negative scan must be a boolean"; return false; }
+        next.negative_scan.enabled = value.as_bool();
+    }
+    if (parsed.has(kNegativeModeKey)) {
+        const auto& value = parsed.at(kNegativeModeKey);
+        if (!value.is_string() || (value.as_string() != "c41" && value.as_string() != "bw")) {
+            error = "negative scan mode must be c41 or bw"; return false;
+        }
+        next.negative_scan.bw = value.as_string() == "bw";
+    }
+    if (parsed.has(kNegativeContrastKey)) {
+        const auto& value = parsed.at(kNegativeContrastKey);
+        const double c = value.as_double();
+        if (!value.is_number() || !std::isfinite(c) || c < 0.4 || c > 2.5) {
+            error = "negative scan contrast must be finite and within 0.4 to 2.5"; return false;
+        }
+        next.negative_scan.contrast = float(c);
+    }
     spk::Json rest = spk::Json::object();
     for (const auto& kv : parsed.fields())
         if (kv.first != kNoFilmKey && kv.first != kRawDevelopmentKey &&
-            kv.first != kRawAutoExposureKey && kv.first != kRawExposureKey) rest.set(kv.first, kv.second);
+            kv.first != kRawAutoExposureKey && kv.first != kRawExposureKey &&
+            kv.first != kNegativeScanKey && kv.first != kNegativeModeKey &&
+            kv.first != kNegativeContrastKey) rest.set(kv.first, kv.second);
     json = rest.dump();
     flags = next;
     return true;
@@ -104,7 +134,10 @@ inline std::string with_app_keys(const std::string& reply, const ViewFlags& flag
     const std::string field = std::string("\"") + kNoFilmKey + "\":" + (flags.no_film ? "true" : "false") +
         ",\"" + kRawDevelopmentKey + "\":\"" + (flags.raw_development.enabled ? "standard_v1" : "neutral") + "\"" +
         ",\"" + kRawAutoExposureKey + "\":" + (flags.raw_development.auto_exposure ? "true" : "false") +
-        ",\"" + kRawExposureKey + "\":" + spk::Json(double(flags.raw_development.exposure_ev)).dump();
+        ",\"" + kRawExposureKey + "\":" + spk::Json(double(flags.raw_development.exposure_ev)).dump() +
+        ",\"" + kNegativeScanKey + "\":" + (flags.negative_scan.enabled ? "true" : "false") +
+        ",\"" + kNegativeModeKey + "\":\"" + (flags.negative_scan.bw ? "bw" : "c41") + "\"" +
+        ",\"" + kNegativeContrastKey + "\":" + spk::Json(double(flags.negative_scan.contrast)).dump();
     return "{" + field + (reply.size() > 2 ? "," : "") + reply.substr(1);
 }
 

@@ -38,9 +38,12 @@ set(OpenMP_omp_LIBRARY "${spk_libomp}" CACHE FILEPATH "Static libomp from the ND
 set(BUILD_TESTING OFF CACHE BOOL "" FORCE)
 
 # Bit-reproducible native builds with zero host filesystem path leaks.
+# -g0 overrides RelWithDebInfo's -g so Clang OpenMP (-fopenmp) emits
+# ";unknown;unknown;0;0;;" in ident_t instead of unmapped host paths.
 get_filename_component(spk_repo_root "${CMAKE_CURRENT_LIST_DIR}/../../../.." ABSOLUTE)
 get_filename_component(spk_upstream_abs "${SPK_UPSTREAM}" ABSOLUTE)
 set(spk_repro_flags
+    "-g0"
     "-Wno-builtin-macro-redefined"
     "-D__DATE__=\"2026-01-01\""
     "-D__TIME__=\"00:00:00\"")

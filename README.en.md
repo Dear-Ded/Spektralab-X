@@ -19,7 +19,7 @@
 
 Spektralab-X is an unofficial Android port of [SpektraLab](https://github.com/JamesQiu2005/SpektraLab). It processes RAW and phone photos in the order a darkroom does: expose the negative, develop it, print it on paper, scan the print. Films and papers use the measured characteristic curves and spectral sensitivities from [spektrafilm](https://github.com/andreavolpato/spektrafilm). Everything runs on the phone's GPU; photos are not uploaded.
 
-The app is free, with no ads, in-app purchases or analytics. Its only network request checks this repository for new releases.
+The app is free, with no ads, in-app purchases or analytics. By default its only network request checks this repository for new releases; if you configure your own API key in Spektra AI Director for optional cloud refinement, requests go only to your chosen endpoint (on-device Auto Printer Lights, 3-strip contact sheets, and reference film matching run 100 % offline).
 
 > [!NOTE]
 > **This is an alpha.** On-device testing has only been done on a Xiaomi 13 Ultra; everything else comes from CI and cloud tests. Expect crashes, wrong colours or slow renders on some phones, and please [report them](#reporting-problems).
@@ -72,8 +72,14 @@ Since alpha v0.3.03, a new style or film develops out of the old one as in the t
 
 **Opening photos**
 - Camera RAW: DNG, CR3, NEF, ARW (including Sony A7 V ARW 6), RAF, RW2, ORF and more, decoded by LibRaw 0.22.2. DNGs interpolate between the two illuminant matrices by the shot's white balance; Xiaomi and Pixel DNGs apply their embedded lens-shading GainMap.
-- Phone photos: JPEG, HEIC/HEIF, PNG, WebP. Display P3 photos are processed as P3; Ultra HDR gain maps and highlight recovery are optional and off by default.
-- Open from the gallery, a file manager, or another app's Share / Open with.
+- Phone photos: JPEG, HEIC/HEIF, PNG, WebP. Display P3 photos are processed as P3; smartphone Auto-IDT highlight shoulder recovery is on by default, and Ultra HDR gain maps plus manual highlight recovery can be tuned in Settings.
+- Physical film scans: densitometric C-41 orange-mask removal and B&W negative inversion, with press-and-hold comparison against the original negative.
+- Open from the gallery, a file manager, another app's Share / Open with, or a watched SAF folder on the light table.
+
+**Spektra AI Director (Dual-Engine)**
+- On-device optical analyzer: Zone System (0–IX) metering, mired/tint cast diagnostics, and face/sky/subject spatial anchors power 1-tap offline Auto Printer Lights and a live 3-strip darkroom contact sheet.
+- Reference photo film match: 3D Oklab Sliced Optimal Transport deconstructs any reference image into its closest physical film/paper stock, printer lights, curve, and split toning, exportable as `.spklook`.
+- Optional cloud multimodal refinement: connect OpenAI, Anthropic, or Gemini-compatible models with EXIF-stripped 768px previews and natural-language creative briefs.
 
 **Printing**
 - Colour negative, slide, black-and-white and motion-picture films, each with matching papers. Slides are scanned directly, without paper.
@@ -96,12 +102,12 @@ Since alpha v0.3.03, a new style or film develops out of the old one as in the t
 **Light table**
 - Import a roll at a time; grid of 2, 3, 4 or 6 columns; long-press and drag to select; star, pick, reject.
 - The strip sits on a light box, light coming through the perforations and the edge print. Turn the box off for a black ground at night.
-- Rolls are grouped by film and date automatically, or loaded by hand. Copy one photo's adjustments, paste chosen groups onto others and export in batch; export a whole roll as a contact sheet.
+- Rolls are grouped by film and date automatically, loaded by hand, or auto-imported from a watched folder. Includes AI burst curation, roll-wide exposure/WB continuity normalization, group copy-paste, batch export, and contact-sheet export.
 
 **Export**
 - JPEG (sRGB or Display P3, camera, lens and exposure EXIF kept), 16-bit TIFF (sRGB, Display P3, ProPhoto RGB, Adobe RGB (1998), ICC embedded), HEIF where the phone has an encoder.
 - Exports queue on a background thread while you keep editing. Files get a placeholder in the gallery and are published only after they are written and checked; if the system kills the app, the queue resumes on next launch.
-- Full-resolution render writes 4:4:4 JPEG at the original size (libjpeg-turbo, quality 98) and steps down one size if memory runs out.
+- Full-resolution render uses tiled raised-cosine blending with outer IIR halation halos to write up to 50 MP 4:4:4 JPEG (libjpeg-turbo, quality 98) even on 128 MiB per-buffer mobile GPUs, stepping down automatically if RAM is tight.
 - Location is not written by default; it can be turned on in Settings.
 
 ## Differences from desktop

@@ -497,6 +497,37 @@ void make_before(Session* s, const std::vector<float>& rgb, uint32_t w, uint32_t
     s->small_h = th;
 }
 
+// Opens linear ProPhoto `rgb` into a Session, applying optional physical
+// negative scan inversion while keeping the un-inverted physical negative in
+// `s->before` (for press-and-hold before/after) and the inverted positive in
+// `s->small_rgb` (for film/style preview cards).
+Session* open_source_pixels(spk_engine* engine, std::vector<float>& rgb, uint32_t w, uint32_t h,
+                            const std::string& params) {
+    std::string checked = params, bad;
+    spk::android::ViewFlags view;
+    if (!spk::android::take_app_keys(checked, view, bad)) { fail("open image: " + bad); return nullptr; }
+    std::vector<float> uninverted_before;
+    uint32_t bw = w, bh = h;
+    if (view.negative_scan.enabled) {
+        fit(w, h, kBeforeEdge, 0, bw, bh);
+        if (bw != w || bh != h) spk::android::resize_area_rgb(rgb, w, h, bw, bh, uninverted_before);
+        else uninverted_before = rgb;
+        spk::android::invert_negative_prophoto_rgb(rgb, w, h, view.negative_scan);
+    }
+    Session* s = open_pixels(engine, rgb, w, h, params);
+    if (!s) return nullptr;
+    make_before(s, rgb, w, h, /*linear_prophoto=*/true);
+    if (view.negative_scan.enabled && !uninverted_before.empty()) {
+        std::vector<float> saved_small = std::move(s->small_rgb);
+        const uint32_t sw = s->small_w, sh = s->small_h;
+        make_before(s, uninverted_before, bw, bh, /*linear_prophoto=*/true);
+        s->small_rgb = std::move(saved_small);
+        s->small_w = sw;
+        s->small_h = sh;
+    }
+    return s;
+}
+
 bool render(Session* s, const std::string& tier, spk_result& out, std::vector<float>& rgb,
             const spk::android::OutputCancel& cancel = {}) {
     cancel.check();
@@ -776,6 +807,15 @@ static jlong open_raw(JNIEnv* env, jlong engine_handle, jstring path_j, jint max
         }
         spk::android::float_dng_detail::check_cancel(cancelled);
         if (!ok) { fail("RAW decode: " + error); return 0; }
+        std::vector<float> raw_uninverted_before;
+        uint32_t raw_bw = decoded.width, raw_bh = decoded.height;
+        if (opening_view.negative_scan.enabled) {
+            fit(decoded.width, decoded.height, kBeforeEdge, 0, raw_bw, raw_bh);
+            if (raw_bw != decoded.width || raw_bh != decoded.height)
+                spk::android::resize_area_rgb(decoded.rgb, decoded.width, decoded.height, raw_bw, raw_bh, raw_uninverted_before);
+            else raw_uninverted_before = decoded.rgb;
+            spk::android::invert_negative_prophoto_rgb(decoded.rgb, decoded.width, decoded.height, opening_view.negative_scan);
+        }
         const auto raw_metadata = development_metadata(decoded.metadata.dng_render);
         spk::android::RawDevelopmentStats raw_stats;
         const bool raw_stats_ready = spk::android::prepare_raw_development_stats(
@@ -808,6 +848,14 @@ static jlong open_raw(JNIEnv* env, jlong engine_handle, jstring path_j, jint max
         session->raw_stats_binned = binned;
         session->raw_stats_ready = raw_stats_ready;
         make_before(session.get(), rgb, w, h, /*linear_prophoto=*/true);
+        if (opening_view.negative_scan.enabled && !raw_uninverted_before.empty()) {
+            std::vector<float> saved_small = std::move(session->small_rgb);
+            const uint32_t saved_sw = session->small_w, saved_sh = session->small_h;
+            make_before(session.get(), raw_uninverted_before, raw_bw, raw_bh, /*linear_prophoto=*/true);
+            session->small_rgb = std::move(saved_small);
+            session->small_w = saved_sw;
+            session->small_h = saved_sh;
+        }
         // The sensor's size, not the binned decode's, in display orientation.
         if (sensor_w && sensor_h && binned) {
             session->source_width = sensor_turned ? sensor_h : sensor_w;
@@ -942,10 +990,9 @@ JNI_FN(jlong, openBitmap)(JNIEnv* env, jobject, jlong engine_handle, jobject bit
                 }
             });
         }
-        SessionPtr session(open_pixels(reinterpret_cast<spk_engine*>(engine_handle), rgb,
-                                       info.width, info.height, params));
+        SessionPtr session(open_source_pixels(reinterpret_cast<spk_engine*>(engine_handle), rgb,
+                                              info.width, info.height, params));
         if (!session) return 0;
-        make_before(session.get(), rgb, info.width, info.height, /*linear_prophoto=*/true);
         session->source_width = source_width > 0 ? uint32_t(source_width) : info.width;
         session->source_height = source_height > 0 ? uint32_t(source_height) : info.height;
         session->kind = "bitmap";
@@ -1008,10 +1055,9 @@ JNI_FN(jlong, openBitmapF16V1)(JNIEnv* env, jobject, jlong engine_handle, jobjec
         if (!valid.load(std::memory_order_relaxed)) {
             fail("F16 V1 requires finite SDR codes in [0,1]; extended-range/HDR input is unsupported"); return 0;
         }
-        SessionPtr session(open_pixels(reinterpret_cast<spk_engine*>(engine_handle), rgb,
-                                       info.width, info.height, params));
+        SessionPtr session(open_source_pixels(reinterpret_cast<spk_engine*>(engine_handle), rgb,
+                                              info.width, info.height, params));
         if (!session) return 0;
-        make_before(session.get(), rgb, info.width, info.height, /*linear_prophoto=*/true);
         session->source_width = source_width > 0 ? uint32_t(source_width) : info.width;
         session->source_height = source_height > 0 ? uint32_t(source_height) : info.height;
         session->kind = "bitmap";
@@ -1115,10 +1161,9 @@ JNI_FN(jlong, openBitmapHdr)(JNIEnv* env, jobject, jlong engine_handle, jobject 
             const uint64_t px = uint64_t(W) * H;
             run_rows(H, px < 1'000'000 ? 1u : std::min(4u, std::max(1u, std::thread::hardware_concurrency())), rows);
         }
-        SessionPtr session(open_pixels(reinterpret_cast<spk_engine*>(engine_handle), rgb,
-                                       info.width, info.height, params));
+        SessionPtr session(open_source_pixels(reinterpret_cast<spk_engine*>(engine_handle), rgb,
+                                              info.width, info.height, params));
         if (!session) return 0;
-        make_before(session.get(), rgb, info.width, info.height, /*linear_prophoto=*/true);
         session->source_width = source_width > 0 ? uint32_t(source_width) : info.width;
         session->source_height = source_height > 0 ? uint32_t(source_height) : info.height;
         session->kind = "bitmap";
@@ -2032,6 +2077,9 @@ JNI_FN(jlong, exportTiledRawJpeg444V1)(JNIEnv* env, jobject, jlong engine_handle
             }
         }
         spk::android::float_dng_detail::check_cancel(raw_cancel);
+        if (opening_view.negative_scan.enabled) {
+            spk::android::invert_negative_prophoto_rgb(decoded.rgb, decoded.width, decoded.height, opening_view.negative_scan);
+        }
         const auto raw_meta = development_metadata(decoded.metadata.dng_render);
         spk::android::RawDevelopmentStats raw_stats;
         spk::android::prepare_raw_development_stats(
@@ -2149,6 +2197,16 @@ JNI_FN(jlong, exportTiledBitmapJpeg444V1)(JNIEnv* env, jobject, jlong engine_han
                         }
                     }
                 });
+            }
+        }
+        {
+            std::string checked_bmp = params_json;
+            spk::android::ViewFlags bmp_view;
+            if (!spk::android::take_app_keys(checked_bmp, bmp_view, error)) {
+                fail("tiled bitmap export: " + error); return 0;
+            }
+            if (bmp_view.negative_scan.enabled) {
+                spk::android::invert_negative_prophoto_rgb(rgb, info.width, info.height, bmp_view.negative_scan);
             }
         }
         uint32_t out_w = 0, out_h = 0;

@@ -30,6 +30,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -114,21 +115,42 @@ internal fun AddButton(add: AddPhotos) {
         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
             DropdownMenuItem(text = { Text(tr("从相册添加")) }, onClick = { menu = false; add.gallery() })
             DropdownMenuItem(text = { Text(tr("从文件添加（RAW / DNG）")) }, onClick = { menu = false; add.files() })
+            val folder = add.watchFolder
+            if (folder == null) {
+                DropdownMenuItem(text = { Text(tr("绑定目录自动入卷")) }, onClick = { menu = false; add.bindFolder() })
+            } else {
+                DropdownMenuItem(text = { Text(tr("扫描监听目录（{0}）", folder)) }, onClick = { menu = false; add.scanFolder() })
+                DropdownMenuItem(text = { Text(tr("更换自动入卷目录")) }, onClick = { menu = false; add.bindFolder() })
+                DropdownMenuItem(text = { Text(tr("取消目录自动入卷")) }, onClick = { menu = false; add.clearFolder() })
+            }
         }
     }
 }
 
-/** The two ways onto the table. The system pickers need no permission; the document picker also takes RAWs. */
-internal class AddPhotos(val gallery: () -> Unit, val files: () -> Unit)
+/** The ways onto the table: system pickers plus optional SAF directory auto-import. */
+internal class AddPhotos(
+    val gallery: () -> Unit,
+    val files: () -> Unit,
+    val watchFolder: String? = null,
+    val bindFolder: () -> Unit = {},
+    val scanFolder: () -> Unit = {},
+    val clearFolder: () -> Unit = {},
+)
 
 @Composable
 internal fun rememberAddPhotos(table: LightTableViewModel): AddPhotos {
+    val state by table.state.collectAsState()
     val pickMedia = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia()) { table.import(it) }
     val pickFiles = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { table.import(it) }
-    return remember(pickMedia, pickFiles) {
+    val pickTree = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { table.bindWatchFolder(it) }
+    return remember(pickMedia, pickFiles, pickTree, state.watchFolder) {
         AddPhotos(
             gallery = { pickMedia.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
             files = { pickFiles.launch(arrayOf("*/*")) },
+            watchFolder = state.watchFolder,
+            bindFolder = { pickTree.launch(null) },
+            scanFolder = { table.scanWatchFolder(manual = true) },
+            clearFolder = { table.clearWatchFolder() },
         )
     }
 }

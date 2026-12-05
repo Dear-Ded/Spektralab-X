@@ -626,7 +626,7 @@ class EditorViewModel internal constructor(private val app: Application, startEn
         val uri = lastUri
         // Keep the accepted edit/save/history intact until a full-source candidate
         // has decoded and validated the requested development metadata.
-        if (src != null && uri != null && edit.requiresRawDevelopmentSource(src)) {
+        if (src != null && uri != null && (edit.requiresRawDevelopmentSource(src) || !edit.sameNegativeScanAs(_ui.value.edit))) {
             cancelStalePreview()
             launchOpen(uri, wb = src.wbK to src.wbTint, change = ReopenEdit(edit, record, historyMove))
             return

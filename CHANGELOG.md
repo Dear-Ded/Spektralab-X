@@ -8,6 +8,15 @@
 
 Every user-visible change, newest first. New releases are displayed as `alpha vX.Y.Z`, with `vX.Y.Z-alpha` tags for compatibility with installed versions. English summaries are in `fastlane/metadata/android/en-US/changelogs/`.
 
+## alpha v0.4.00 · 2026-12-05
+
+- 新增「AI 光谱暗房导演」（端云双擎）：内置毫秒级端侧分区曝光测光、色偏诊断与人脸/天空/主体空间锚点识别，提供「自然纪实 / 电影叙事 / 大师银盐」三联暗房试条、一键离线自动校色冲印、基于 3D Oklab 切片最优传输的参考照片胶片逆向拆解仿色（可导出 `.spklook`），以及可选的 768px 脱敏多模态云端精调。
+- 突破 128 MiB 手机 GPU 单缓冲上限：极致渲染新增 1920×1408 分块余弦羽化与 IIR 光晕外扩拼接管线，最高支持 5000 万像素原图 4:4:4 JPEG 导出；超过 16 MP 的大图 1:1 放大镜改为物理微米等价的五区局部即时采样；Vulkan 后端默认启用批量计算命令提交（单次渲染同步开销大幅降低）。
+- 新增「底片翻拍反转」：自动采样片基最低密度去除 C-41 彩色负片橙色色罩与通道伽马差，同时支持黑白底片反转，长按画布可直接对比原始底片。
+- 色彩与修图体验升级：默认开启预览与导出一致的 CAM16 色域映射（WYSIWYG）与手机照片自动高光舒展（Auto-IDT）；裁剪页支持双指 1×–4× 自由缩放与构图平移；预设栏常驻「+ 存为预设」。
+- 观片台升级：新增「AI 选片」（基于 64 位感知哈希连拍去重与清晰度/过曝打分）、「整卷统一」（整卷曝光与冷暖连续性配平）以及「绑定目录自动入卷」（SAF 目录增量扫描）。
+- 底层稳定性与新机支持：修复骁龙 8 Elite（Adreno 830）大图计算工作组 `2^16` 截断回绕、Sony ARW 6 解码有符号溢出与多处 JNI/TIFF/色域转换边界；新增 Canon EOS R6 Mark III、EOS R50 V、Nikon Z5 II（含 HE/HE* 识别）与 Fujifilm X-E5 相机标定。
+
 ## alpha v0.3.03 · 2026-11-26
 
 - 在 Android 13 及以上版本，换风格或胶片时，新效果会从旧效果中慢慢显影。开屏和保存时，彩色负片也会逐渐显影成照片。
