@@ -1,0 +1,179 @@
+Subject: [PATCH] Cancel Android IIR blur between existing dispatches
+
+Adapt the cancellation portion of SpektraLab da760d1aa61f6990e8d8077ce5fc4cedf1134b4c.
+Retain Android synchronous launches, shaders, and dispatch-base indices.
+
+diff --git a/engine/src/pipeline/blur.cpp b/engine/src/pipeline/blur.cpp
+index ec7870b..dc1f35f 100644
+--- a/engine/src/pipeline/blur.cpp
++++ b/engine/src/pipeline/blur.cpp
+@@ -122,7 +122,8 @@ bool Blur::fir(Image img, const double sigmas[3], double truncate, const bool ac
+ }
+ 
+ bool Blur::iir(const Image& img, const double sigmas[3], const bool active[3],
+-               Image& out, std::string& error, const Image* acc, const double* weight) {
++               Image& out, std::string& error, const Image* acc, const double* weight,
++               const std::atomic<bool>* iir_cancel) {
+ #if defined(SPK_VULKAN_BACKEND)
+     const char* mode = std::getenv("SPK_IIR_BOUNDARY");
+     const bool differences = mode && std::strcmp(mode, "triggs-v2") == 0;
+@@ -207,11 +208,17 @@ bool Blur::iir(const Image& img, const double sigmas[3], const bool active[3],
+     // GPU watchdogs (Adreno) answered with VK_ERROR_DEVICE_LOST. Every thread
+     // owns one complete line, so chunking changes no arithmetic.
+     constexpr uint32_t kIirLinesPerLaunch = 256;
++    const auto cancelled = [&](std::string& err) {
++        if (!iir_cancel || !iir_cancel->load(std::memory_order_acquire)) return false;
++        err = "render cancelled";
++        return true;
++    };
+     const auto launch = [&](const gpu::BufferRef& src, uint32_t accumulate, uint32_t axis,
+                             uint32_t lines, std::string& err) {
+         const uint32_t threads = lines * 3u;
+         const uint32_t step = kIirLinesPerLaunch * 3u;
+         for (uint32_t first = 0; first < threads; first += step) {
++            if (cancelled(err)) return false;
+             const uint32_t end = std::min(threads, first + step);
+             const uint32_t meta[6] = {img.h, img.w, accumulate, axis, first, end};
+             if (!gpu_->dispatch(differences ? "spk_iir_difference_df_acc" :
+@@ -226,6 +233,8 @@ bool Blur::iir(const Image& img, const double sigmas[3], const bool active[3],
+     };
+     if (!launch(img.buf, 0u, 1u, img.h, error)) return false;
+     if (!launch(out.buf, acc ? 1u : 0u, 0u, img.w, error)) return false;
++    // A cancel during the last synchronous launch has no next chunk to catch it.
++    if (cancelled(error)) return false;
+     // What a `Swept` stage reports: this pass covers the plane once, as one
+     // span, whatever the executor's plan says -- the plan is about bands and
+     // this never makes one. Filled here rather than by the caller, so the
+@@ -303,7 +312,8 @@ bool Blur::gaussian_consume(Image img, const double sigma[3], Image& out, std::s
+ }
+ 
+ bool Blur::gaussian(const Image& img, const double sigma[3], Image& out, std::string& error,
+-                    double truncate, const Image* acc, const double* weight) {
++                    double truncate, const Image* acc, const double* weight,
++                    const std::atomic<bool>* iir_cancel) {
+     bool use_fir[3], use_iir[3];
+     bool any_fir = false, any_iir = false;
+     for (int c = 0; c < 3; ++c) {
+@@ -321,17 +331,17 @@ bool Blur::gaussian(const Image& img, const double sigma[3], Image& out, std::st
+         }
+         if (any_iir) {
+             Image next;
+-            if (!iir(cur, sigma, use_iir, next, error, nullptr, nullptr)) return false;
++            if (!iir(cur, sigma, use_iir, next, error, nullptr, nullptr, iir_cancel)) return false;
+             cur = next;
+         }
+         out = cur;
+         return true;
+     }
+     if (!any_iir) return fir(img, sigma, truncate, use_fir, out, error, acc, weight);
+-    if (!any_fir) return iir(img, sigma, use_iir, out, error, acc, weight);
++    if (!any_fir) return iir(img, sigma, use_iir, out, error, acc, weight, iir_cancel);
+     // Mixed FIR / IIR channels: blur fully, then one fused multiply-add.
+     Image blurred;
+-    if (!gaussian(img, sigma, blurred, error, truncate)) return false;
++    if (!gaussian(img, sigma, blurred, error, truncate, nullptr, nullptr, iir_cancel)) return false;
+     const double a[3] = {1.0, 1.0, 1.0};
+     double b[3];
+     broadcast3(weight, b, 1.0);
+@@ -354,7 +364,7 @@ void Blur::exponential_components(const double decay[3], const double weight[3],
+ }
+ 
+ bool Blur::mixture(const Image& img, const std::vector<Component>& components, Image& out,
+-                   std::string& error, double truncate) {
++                   std::string& error, double truncate, const std::atomic<bool>* iir_cancel) {
+     bool have_acc = false;
+     Image acc;
+     for (const Component& comp : components) {
+@@ -370,12 +380,12 @@ bool Blur::mixture(const Image& img, const std::vector<Component>& components, I
+                 zero.h = img.h; zero.w = img.w; zero.c = img.c;
+                 zero.buf = gpu_->alloc_zeroed(img.bytes(), error);
+                 if (!zero.buf) return false;
+-                if (!gaussian(img, comp.sigma, acc, error, truncate, &zero, comp.weight)) return false;
++                if (!gaussian(img, comp.sigma, acc, error, truncate, &zero, comp.weight, iir_cancel)) return false;
+             }
+             have_acc = true;
+         } else {
+             Image next;
+-            if (!gaussian(img, comp.sigma, next, error, truncate, &acc, comp.weight)) return false;
++            if (!gaussian(img, comp.sigma, next, error, truncate, &acc, comp.weight, iir_cancel)) return false;
+             acc = next;
+         }
+         // A mixture is where one node holds the most memory: halation's
+diff --git a/engine/src/pipeline/blur.hpp b/engine/src/pipeline/blur.hpp
+index 0f7bd40..6212e7d 100644
+--- a/engine/src/pipeline/blur.hpp
++++ b/engine/src/pipeline/blur.hpp
+@@ -10,6 +10,7 @@
+ // Young & van Vliet IIR -- decided **per channel**, since halation's three
+ // channels routinely straddle the crossover.
+ #pragma once
++#include <atomic>
+ #include <string>
+ #include <utility>
+ #include <vector>
+@@ -29,7 +30,8 @@ public:
+     // -- which is what keeps a three-component exponential PSF at three blurs
+     // instead of three blurs plus three full-frame adds.
+     bool gaussian(const Image& img, const double sigma[3], Image& out, std::string& error,
+-                  double truncate = 3.0, const Image* acc = nullptr, const double* weight = nullptr);
++                  double truncate = 3.0, const Image* acc = nullptr, const double* weight = nullptr,
++                  const std::atomic<bool>* iir_cancel = nullptr);
+ 
+     // Same arithmetic as gaussian, but the caller may transfer its input with
+     // std::move. FIR can release that input between its two passes, allowing
+@@ -79,7 +81,8 @@ public:
+         double sigma[3];
+     };
+     bool mixture(const Image& img, const std::vector<Component>& components, Image& out,
+-                 std::string& error, double truncate = 3.0);
++                 std::string& error, double truncate = 3.0,
++                 const std::atomic<bool>* iir_cancel = nullptr);
+ 
+     // --- the class of a sigma, and what it costs a strip boundary -----------
+     //
+@@ -140,7 +143,8 @@ private:
+              Image& out, std::string& error, const Image* acc, const double* weight,
+              bool consume_input = false, bool bounded = false);
+     bool iir(const Image& img, const double sigmas[3], const bool active[3],
+-             Image& out, std::string& error, const Image* acc, const double* weight);
++             Image& out, std::string& error, const Image* acc, const double* weight,
++             const std::atomic<bool>* iir_cancel);
+     bool alloc_like(const Image& img, Image& out, std::string& error, bool bounded = false);
+ 
+     gpu::Gpu* gpu_;
+diff --git a/engine/src/pipeline/pipeline.cpp b/engine/src/pipeline/pipeline.cpp
+index 3a779a8..20cfdf1 100644
+--- a/engine/src/pipeline/pipeline.cpp
++++ b/engine/src/pipeline/pipeline.cpp
+@@ -1274,10 +1274,11 @@ bool Pipeline::node_halation(Image raw, Image& out, std::string& error) {
+     // blocks below are the same two mixtures, in the same order, with the
+     // guards now expressed as "the list is empty".
+     const HalationBlurs blurs = halation_blurs();
++    const auto* iir_cancel = progress_ ? &progress_->cancelled.value : nullptr;
+ 
+     if (!blurs.scatter.empty()) {
+         Image scattered;
+-        if (!blur_.mixture(raw, blurs.scatter, scattered, error)) return false;
++        if (!blur_.mixture(raw, blurs.scatter, scattered, error, 3.0, iir_cancel)) return false;
+         double a[3], b[3];
+         fill3(a, 1.0 - hal.scatter_amount);
+         fill3(b, hal.scatter_amount);
+@@ -1305,7 +1306,7 @@ bool Pipeline::node_halation(Image raw, Image& out, std::string& error) {
+             for (int c = 0; c < 3; ++c) b[c] = a_tot[c];
+         }
+         Image hb;
+-        if (!blur_.mixture(raw, blurs.bounces, hb, error)) return false;
++        if (!blur_.mixture(raw, blurs.bounces, hb, error, 3.0, iir_cancel)) return false;
+         Image mixed;
+         if (!blur_.lincomb(raw, hb, a, b, mixed, error)) return false;
+         raw = std::move(mixed);
+@@ -1371,7 +1372,8 @@ bool Pipeline::node_dir_couplers(Image cmy, Image log_raw, Image& out,
+     const std::vector<Blur::Component> diffusion = dir_coupler_diffusion();
+     if (!diffusion.empty()) {
+         Image diffused;
+-        if (!blur_.mixture(corr, diffusion, diffused, error)) return false;
++        const auto* iir_cancel = progress_ ? &progress_->cancelled.value : nullptr;
++        if (!blur_.mixture(corr, diffusion, diffused, error, 3.0, iir_cancel)) return false;
+         corr = diffused;
+     }
+ 

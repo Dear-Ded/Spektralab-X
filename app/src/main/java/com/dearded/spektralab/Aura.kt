@@ -165,11 +165,12 @@ fun Aura(modifier: Modifier, strength: () -> Float, ground: Color = Palette.Back
 @RequiresApi(33)
 @Composable
 private fun AuroraBand(modifier: Modifier, shader: RuntimeShader, strength: () -> Float, ground: Color, reach: Float) {
-    val moving = remember { motionAllowed() }
+    val moving = !rememberReduceMotion()
     val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
     val active = moving && lifecycle.isAtLeast(Lifecycle.State.STARTED)
     val time = remember { mutableFloatStateOf(if (moving) auroraSeconds() else AURORA_STILL_TIME) }
-    LaunchedEffect(active) {
+    LaunchedEffect(active, moving) {
+        if (!moving) { time.floatValue = AURORA_STILL_TIME; return@LaunchedEffect }
         if (!active) return@LaunchedEffect
         var last = 0L
         while (true) withFrameMillis { ms ->
@@ -380,7 +381,7 @@ half4 main(float2 p) {
 /** The radial glow: the aurora's stand-in on API 29-32, where there is no RuntimeShader. */
 @Composable
 private fun RadialAura(modifier: Modifier, strength: () -> Float, ground: Color) {
-    val moving = remember { motionAllowed() }
+    val moving = !rememberReduceMotion()
     // One clock for everything; every motion is a whole number of cycles per
     // period, so the loop has no seam.
     // Read only inside the draw lambda, so each frame redraws without recomposing.
@@ -432,7 +433,7 @@ private fun DrawScope.drawRadial(t: Float, strength: Float) {
  */
 @Composable
 fun AuraBar(modifier: Modifier = Modifier) {
-    val moving = remember { motionAllowed() }
+    val moving = !rememberReduceMotion()
     val clock = if (moving) {
         rememberInfiniteTransition(label = "aura-bar").animateFloat(
             0f, 1f, infiniteRepeatable(tween(1600, easing = LinearEasing), RepeatMode.Restart), label = "shift",

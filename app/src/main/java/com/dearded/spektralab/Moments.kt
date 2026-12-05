@@ -272,7 +272,7 @@ fun SwipeNotice(state: SnackbarHostState, modifier: Modifier = Modifier) {
  */
 @Composable
 fun WorkLine(modifier: Modifier = Modifier) {
-    val moving = remember { motionAllowed() }
+    val moving = !rememberReduceMotion()
     val clock = if (moving) {
         rememberInfiniteTransition(label = "work-line").animateFloat(
             0f, 1f, infiniteRepeatable(tween(1400, easing = LinearEasing), RepeatMode.Restart), label = "t",

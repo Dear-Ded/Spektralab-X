@@ -88,11 +88,18 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        DisplayColor.attach(this)
+    }
+
     // MIUI/HyperOS kills background apps hard; giving the GPU pool back when
     // asked keeps this process off the low-memory killer's list.
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
         viewModel.trimMemory(level)
+        Thumbnails.trimMemory(level)
+        FilmThumbs.trimMemory(level)
     }
 
     // 拖动时请求高刷 (FrameRateBoost.kt): read only, the event goes on to super unchanged.

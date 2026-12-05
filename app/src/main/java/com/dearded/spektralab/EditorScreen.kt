@@ -138,19 +138,21 @@ fun EditorScreen(vm: EditorViewModel, preview: suspend (Edit) -> android.graphic
         queuedExport = null
     }
     val exportView = androidx.compose.ui.platform.LocalView.current
-    fun exportWithNotice(format: ExportFormat, size: ExportSize, tiffColorSpace: TiffColorSpace = TiffColorSpace.SRGB) {
+    fun runExportWithNotice(action: () -> Unit) {
         savedAt = System.currentTimeMillis()
         Feedback.play(exportView, Cue.Shutter)
         val missing = android.os.Build.VERSION.SDK_INT >= 33 &&
             androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.POST_NOTIFICATIONS) !=
             android.content.pm.PackageManager.PERMISSION_GRANTED
         if (missing) {
-            queuedExport = { vm.export(format, size, tiffColorSpace) }
+            queuedExport = action
             notificationPermission.launch(android.Manifest.permission.POST_NOTIFICATIONS)
         } else {
-            vm.export(format, size, tiffColorSpace)
+            action()
         }
     }
+    fun exportWithNotice(format: ExportFormat, size: ExportSize, tiffColorSpace: TiffColorSpace = TiffColorSpace.SRGB) =
+        runExportWithNotice { vm.export(format, size, tiffColorSpace) }
 
     val pickMedia = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri: Uri? ->
         uri?.let(vm::open)
@@ -196,6 +198,7 @@ fun EditorScreen(vm: EditorViewModel, preview: suspend (Edit) -> android.graphic
     }
 
     // UI2.md 2.1: 保存 sits at the right end of the bottom toolbar, under the thumb.
+    val reduceMotion = rememberReduceMotion()
     val saveButton: @Composable () -> Unit = {
                     Box {
                         val savePress = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
@@ -216,7 +219,7 @@ fun EditorScreen(vm: EditorViewModel, preview: suspend (Edit) -> android.graphic
                             Text(tr("保存"))
                         }
                         if (exportMenu) ExportSheet(
-                            heif = HeifExport.available,
+                            heif = HeifExport.isSupported(),
                             proofEnabled = !ui.loadingDetail && ui.busy == null,
                             onProof = { target -> exportMenu = false; vm.loadExportProof(target) },
                             onDismiss = { exportMenu = false },
@@ -224,13 +227,19 @@ fun EditorScreen(vm: EditorViewModel, preview: suspend (Edit) -> android.graphic
                             exportMenu = false
                             when (choice) {
                                 is SaveChoice.File -> exportWithNotice(choice.format, choice.size, choice.space)
-                                SaveChoice.Highest -> { savedAt = System.currentTimeMillis(); Feedback.play(exportView, Cue.Shutter); vm.exportExtreme() }
+                                SaveChoice.Highest -> runExportWithNotice { vm.exportExtreme() }
                             }
                             // The ceremony over the screen; the export itself is already queued.
                             val print = ui.image
                             val from = photoBounds
-                            if (print != null && from != null && saveBounds != null && motionAllowed())
-                                saveShot = SaveShot(print.asImageBitmap(), fitted(from, print.width, print.height), saveBounds!!, from)
+                            if (print != null && from != null && saveBounds != null && !reduceMotion && !print.isRecycled) {
+                                // Snapshot an immutable copy so subsequent edits into the 3-slot pool
+                                // never overwrite the developing print mid-animation.
+                                val snapshot = runCatching {
+                                    print.copy(android.graphics.Bitmap.Config.ARGB_8888, false)?.asImageBitmap()
+                                }.getOrNull() ?: print.asImageBitmap()
+                                saveShot = SaveShot(snapshot, fitted(from, print.width, print.height), saveBounds!!, from)
+                            }
                         }
                     }
     }
@@ -368,7 +377,12 @@ fun EditorScreen(vm: EditorViewModel, preview: suspend (Edit) -> android.graphic
                     // nearest of its three heights, a fling carrying it one further.
                     // UI2.md 3.1: the height lives in an Animatable read only in the layout
                     // phase below, so a drag frame re-measures the panel and recomposes nothing.
-                    val heights = listOf(96.dp, boxHeight * 0.55f, boxHeight * 0.75f)
+                    val collapsedHeight = 128.dp
+                    val heights = listOf(
+                        collapsedHeight,
+                        (boxHeight * 0.55f).coerceAtLeast(collapsedHeight),
+                        (boxHeight * 0.75f).coerceAtLeast(collapsedHeight),
+                    )
                     val density = androidx.compose.ui.platform.LocalDensity.current
                     val anchors = remember(heights, density) { with(density) { heights.map { it.toPx() } } }
                     val panelPx = remember { androidx.compose.animation.core.Animatable(anchors[panelLevel]) }
@@ -402,7 +416,7 @@ fun EditorScreen(vm: EditorViewModel, preview: suspend (Edit) -> android.graphic
                             .chrome(showChrome),
                     ) {
                         Box(
-                            Modifier.fillMaxWidth().height(20.dp).background(Palette.Surface)
+                            Modifier.fillMaxWidth().height(48.dp).background(Palette.Surface)
                                 .pointerInput(anchors) {
                                     val tracker = androidx.compose.ui.input.pointer.util.VelocityTracker()
                                     var at = 0f
@@ -550,8 +564,9 @@ private fun Preview(
     Box(modifier.background(surround), contentAlignment = Alignment.Center) {
         // Held down: the frame as it went into the engine, before any film.
         val image = if (holding && ui.before != null) ui.before else ui.image
+        val version = if (holding && ui.before != null) -1L else ui.imageVersion
         if (image != null) {
-            val bitmap = remember(image) { image.asImageBitmap() }
+            val bitmap = remember(image, version) { image.asImageBitmap() }
             val gestures = Modifier
                     .fillMaxSize()
                     .pointerInput(Unit) {
@@ -595,37 +610,70 @@ private fun Preview(
             }
             // A new look crosses over from the old print; a dial's renders, finer tiers and the
             // held original swap instantly, so live feedback is never delayed by an animation.
-            var shownEdit by remember { mutableStateOf(ui.edit) }
-            var back by remember { mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null) }
-            var front by remember { mutableStateOf(bitmap) }
-            val fade = remember { androidx.compose.animation.core.Animatable(1f) }
+            var shownEdit by remember(ui.previewSource) { mutableStateOf(ui.edit) }
+            var back by remember(ui.previewSource) { mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null) }
+            var backVersion by remember(ui.previewSource) { mutableLongStateOf(0L) }
+            var front by remember(ui.previewSource) { mutableStateOf(bitmap) }
+            var frontVersion by remember(ui.previewSource) { mutableLongStateOf(version) }
+            val fade = remember(ui.previewSource) { androidx.compose.animation.core.Animatable(1f) }
             var swapSeed by remember { mutableFloatStateOf(0.37f) }
-            LaunchedEffect(bitmap) {
-                if (bitmap === front) return@LaunchedEffect
-                // A new look (a style, a film, a paper, a reset, an undo) crosses over from the old print;
-                // a dial's renders, the held original and a finer render of the same edit swap at once.
-                val cross = ui.edit != shownEdit && !holding && back == null && !sliderDragging()
-                shownEdit = ui.edit
-                if (!cross) { front = bitmap; fade.snapTo(1f); return@LaunchedEffect }
-                back = front; front = bitmap; fade.snapTo(0f); swapSeed = (swapSeed + 0.618f) % 10f
+            var swapToken by remember(ui.previewSource) { mutableIntStateOf(0) }
+            var nextSwap by remember(ui.previewSource) { mutableIntStateOf(0) }
+            LaunchedEffect(bitmap, version) {
+                if (bitmap === front && version == frontVersion) return@LaunchedEffect
+                if (holding || sliderDragging()) {
+                    shownEdit = ui.edit
+                    back = null
+                    front = bitmap
+                    frontVersion = version
+                    swapToken = 0
+                    fade.snapTo(1f)
+                    return@LaunchedEffect
+                }
+                if (ui.edit != shownEdit) {
+                    val under = front
+                    val underVersion = frontVersion
+                    shownEdit = ui.edit
+                    back = under
+                    backVersion = underVersion
+                    front = bitmap
+                    frontVersion = version
+                    swapSeed = (swapSeed + 0.618f) % 10f
+                    fade.snapTo(0f)
+                    swapToken = ++nextSwap
+                } else {
+                    // Finer tier ("preview" 3400px arriving ~150ms after "live") or look repack
+                    // for the same edit: upgrade `front` in-place so the 560ms chemical sweep
+                    // sharpens mid-flight instead of cancelling early.
+                    front = bitmap
+                    frontVersion = version
+                    if (back == null) fade.snapTo(1f)
+                }
+            }
+            LaunchedEffect(swapToken) {
+                val token = swapToken
+                if (token == 0) return@LaunchedEffect
+                fade.snapTo(0f)
                 // The new look comes up through the old as the site's opening print does (FilmDevelop.swapEffect),
-                // about 0.55 s; below API 33 a 110 ms cross-fade. With animations off it is a cut either way.
+                // about 0.56 s; below API 33 a 110 ms cross-fade. With animations off it is a cut either way.
                 val developing = android.os.Build.VERSION.SDK_INT >= 33
                 try {
                     if (developing) fade.animateTo(1f, androidx.compose.animation.core.tween(560, easing = androidx.compose.animation.core.LinearOutSlowInEasing))
                     else fade.animateTo(1f, Motion.fastEffects())
-                } finally { back = null }
+                } finally {
+                    if (swapToken == token) back = null
+                }
             }
             Box(gestures) {
                 val under = back
                 if (under != null) {
-                    FramedImage(under, frame, caption, showFrameDecoration, Modifier.fillMaxSize())
+                    FramedImage(under, frame, caption, showFrameDecoration, Modifier.fillMaxSize(), imageVersion = backVersion)
                     FramedImage(front, frame, caption, showFrameDecoration, Modifier.fillMaxSize().graphicsLayer {
                         val effect = FilmDevelop.swapEffect(size, fade.value, swapSeed)
                         if (effect != null) renderEffect = effect else alpha = fade.value
-                    })
+                    }, imageVersion = frontVersion)
                 } else {
-                    FramedImage(bitmap, frame, caption, showFrameDecoration, Modifier.fillMaxSize())
+                    FramedImage(bitmap, frame, caption, showFrameDecoration, Modifier.fillMaxSize(), imageVersion = version)
                 }
                 if (!holding) MaskOverlay(ui, Modifier.fillMaxSize())   // edit-effects: mask handles and brush (MaskPanel.kt)
             }
@@ -645,7 +693,7 @@ private fun Preview(
         // Histogram of what is on screen (the print, or the original while held).
         if (image != null) {
             var showHistogram by remember { mutableStateOf(false) }
-            val histogram by androidx.compose.runtime.produceState<Histogram?>(null, image, showHistogram) {
+            val histogram by androidx.compose.runtime.produceState<Histogram?>(null, image, version, showHistogram) {
                 value = if (showHistogram)
                     kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { Histogram.of(image) }
                 else null
@@ -1019,7 +1067,7 @@ private fun Controls(
                                 ).joinToString(" · "),
                             )
                         BorderPicker(e.borderId, enabled && src != null, noFilm = e.noFilm, photo = borderPhoto(ui)) { p ->
-                            if (src != null) vm.update(Edit.withBorder(e, p, src.width, src.height))
+                            if (src != null) vm.update(Edit.withBorder(e, p, src.width, src.height).withCropMasksFrom(e, src.width, src.height))
                         }
                         Borders.byId(e.borderId)?.let { p ->
                             Hint(p.hint)
@@ -1093,7 +1141,7 @@ private fun Controls(
                             if (e.edgeRealName && e.edgeText.isNotBlank()) {
                                 Hint(tr("片边印字：{0}", e.edgeText))
                             }
-                            LabeledSlider(tr("画幅编号"), e.edgeFrameNumber.toDouble(), 0.0, 99.0, 0.0, enabled, "%.0f") {
+                            LabeledSlider(tr("画幅编号"), e.edgeFrameNumber.toDouble(), 0.0, 99.0, 0.0, enabled, "%.0f", onDrag = vm::setInteracting) {
                                 vm.update(e.copy(edgeFrameNumber = Math.round(it).toInt().coerceIn(0, 99)))
                             }
                             Hint(tr("0 为随机编号。"))
@@ -1129,7 +1177,7 @@ private fun Controls(
                             val cur = if (bar) e.frame.bottom else maxOf(e.frame.side, e.frame.top)
                             val presetFrame = Borders.byId(e.borderId)?.frame
                             val def = presetFrame?.let { if (bar) it.bottom else maxOf(it.side, it.top) } ?: cur
-                            LabeledSlider(tr("边宽"), cur.toDouble(), 0.01, 0.3, def.toDouble(), enabled, "%.2f") { v ->
+                            LabeledSlider(tr("边宽"), cur.toDouble(), 0.01, 0.3, def.toDouble(), enabled, "%.2f", onDrag = vm::setInteracting) { v ->
                                 val f = e.frame
                                 val next = if (bar) f.copy(bottom = v.toFloat()) else {
                                     val r = (v / cur.coerceAtLeast(0.001f)).toFloat()
@@ -1155,7 +1203,7 @@ private fun Controls(
                             }.let {
                                 // An instant card crops to its own shape, which the gate would cut (UI.md E.3.1).
                                 if (on && (Borders.byId(e.borderId)?.crop ?: 0.0) > 0.0) it.copy(frame = FrameSpec(), borderId = "none") else it
-                            })
+                            }.withCropMasksFrom(e, src.width, src.height))
                         }
                         if (e.filmEdge && src != null) {
                             PillRow {
@@ -1165,7 +1213,7 @@ private fun Controls(
                                         onClick = {
                                             var next = Edit.withFilmEdge(e, src.width, src.height, true, id)
                                             if (!Edit.dateBackFits(id)) next = next.copy(dateImprint = false)
-                                            vm.update(next)
+                                            vm.update(next.withCropMasksFrom(e, src.width, src.height))
                                         },
                                         label = { Text(label) },
                                         enabled = enabled,
@@ -1275,11 +1323,15 @@ private fun Controls(
                             )
                         val src = ui.source
                         // With the film edge on, the crop must stay the gate's shape in the new orientation.
-                        fun reframe(next: Edit) = when {
-                            src == null -> next
-                            next.filmEdge -> Edit.withFilmEdge(next.copy(cropX = 0.0, cropY = 0.0, cropW = 1.0, cropH = 1.0),
-                                src.width, src.height, on = true)
-                            else -> Edit.centredCrop(next, src.width, src.height, next.cropAspect)
+                        fun reframe(next: Edit): Edit {
+                            if (src == null) return next
+                            val cropped = if (next.filmEdge) {
+                                Edit.withFilmEdge(next.copy(cropX = 0.0, cropY = 0.0, cropW = 1.0, cropH = 1.0),
+                                    src.width, src.height, on = true)
+                            } else {
+                                Edit.centredCrop(next, src.width, src.height, next.cropAspect)
+                            }
+                            return cropped.withCropMasksFrom(e, src.width, src.height)
                         }
                         // UI2.md 2.2: the ratio is the first thing on the page; turning and flipping under it.
                         PillRow {
@@ -1314,7 +1366,7 @@ private fun Controls(
                             TonalButton(tr("向左转 90°"), enabled = enabled, modifier = Modifier.weight(1f)) { vm.update(reframe(e.turned(3))) }
                             TonalButton(tr("向右转 90°"), enabled = enabled, modifier = Modifier.weight(1f)) { vm.update(reframe(e.turned(1))) }
                         }
-                        SwitchRow(tr("水平翻转"), e.flipH, enabled) { vm.update(e.copy(flipH = it)) }
+                        SwitchRow(tr("水平翻转"), e.flipH, enabled) { vm.update(e.withFlipH(it)) }
                         }
                     }
             }
@@ -1569,13 +1621,19 @@ private fun FramedImage(
     caption: Caption,
     showDecoration: Boolean,
     modifier: Modifier,
+    imageVersion: Long = 0L,
 ) {
     if (frame.isNone) {
-        Image(bitmap = bitmap, contentDescription = null, contentScale = ContentScale.Fit, modifier = modifier)
+        androidx.compose.runtime.key(imageVersion) {
+            Image(bitmap = bitmap, contentDescription = null, contentScale = ContentScale.Fit, modifier = modifier)
+        }
         return
     }
-    val androidBitmap = remember(bitmap) { bitmap.asAndroidBitmap() }
+    val androidBitmap = remember(bitmap, imageVersion) { bitmap.asAndroidBitmap() }
     androidx.compose.foundation.Canvas(modifier) {
+        // Read imageVersion inside the draw scope so pooled bitmap reuse (B1 -> B2 -> B3 -> B1)
+        // always invalidates the Canvas display list even when the Bitmap reference repeats.
+        if (imageVersion == Long.MIN_VALUE) return@Canvas
         val l = frame.layout(bitmap.width, bitmap.height)
         val k = minOf(size.width / l.width, size.height / l.height)
         val ox = (size.width - l.width * k) / 2f
@@ -1631,9 +1689,12 @@ private fun fitted(box: androidx.compose.ui.geometry.Rect, w: Int, h: Int): andr
 @Composable
 private fun borderPhoto(ui: UiState): androidx.compose.ui.graphics.ImageBitmap? {
     val img = ui.image ?: return null
-    return remember(img) {
-        val w = 160
-        val h = (w * img.height / img.width.toFloat()).roundToInt().coerceAtLeast(1)
-        android.graphics.Bitmap.createScaledBitmap(img, w, h, true).asImageBitmap()
+    return remember(img, ui.imageVersion) {
+        if (img.isRecycled || img.width <= 0 || img.height <= 0) null
+        else {
+            val w = 160
+            val h = (w * img.height / img.width.toFloat()).roundToInt().coerceAtLeast(1)
+            android.graphics.Bitmap.createScaledBitmap(img, w, h, true).asImageBitmap()
+        }
     }
 }

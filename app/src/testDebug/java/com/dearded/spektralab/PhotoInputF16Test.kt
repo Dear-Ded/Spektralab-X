@@ -133,7 +133,7 @@ class PhotoInputF16Test {
         try {
             assertFalse(photo.highPrecisionSdr)
             assertEquals(Bitmap.Config.ARGB_8888, photo.bitmap.config)
-            assertEquals(PhotoInputRoute.RGBA8, photo.inputRoute(0f))
+            assertEquals(PhotoInputRoute.GAINMAP, photo.inputRoute(0f))
             assertEquals(PhotoInputRoute.GAINMAP, photo.inputRoute(1f))
             assertSame(gain, photo.gain)
         } finally { photo.recycle() }

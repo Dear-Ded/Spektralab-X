@@ -80,7 +80,7 @@ fun SplitFlapText(
     onLanded: () -> Unit = {},
 ) {
     val total = splitFlapMs(text).toFloat()
-    val moving = play && remember { motionAllowed() }
+    val moving = play && !rememberReduceMotion()
     val clock = remember(text, moving) { Animatable(if (moving && !skip) 0f else total) }
     val landed by rememberUpdatedState(onLanded)
     LaunchedEffect(clock, skip, startDelayMs) {

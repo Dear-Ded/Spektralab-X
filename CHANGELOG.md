@@ -8,7 +8,7 @@
 
 Every user-visible change, newest first. New releases are displayed as `alpha vX.Y.Z`, with `vX.Y.Z-alpha` tags for compatibility with installed versions. English summaries are in `fastlane/metadata/android/en-US/changelogs/`.
 
-## alpha v0.3.03
+## alpha v0.3.03 · 2026-11-26
 
 - 在 Android 13 及以上版本，换风格或胶片时，新效果会从旧效果中慢慢显影。开屏和保存时，彩色负片也会逐渐显影成照片。
 - 重绘了相机拨盘、按键、开关、曲线、直方图、暗盒和滤色片，让它们更接近真实器材的质感。

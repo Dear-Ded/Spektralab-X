@@ -309,6 +309,153 @@ private fun dragged(start: EditMask, grip: Grip, from: Offset, to: Offset, p: Pl
     }
 }
 
+private const val MASK_GRID = 32
+
+private fun smoothStep01(e0: Double, e1: Double, x: Double): Double {
+    val t = ((x - e0) / (e1 - e0)).coerceIn(0.0, 1.0)
+    return t * t * (3.0 - 2.0 * t)
+}
+
+/**
+ * Appends [fresh] brush dabs onto [existing]. When erasing, covered positive stamps are pruned
+ * (and leading orphan erasers dropped), with fallback compaction when at [cap], so the eraser
+ * always works and reduces stamp count even on a full 4,000-stamp mask.
+ */
+internal fun applyBrushStamps(
+    existing: List<BrushStamp>,
+    fresh: List<BrushStamp>,
+    aspect: Double,
+    cap: Int = LocalEdits.MAX_STAMPS,
+): List<BrushStamp> {
+    if (fresh.isEmpty()) return existing
+    val hasErase = fresh.any { it.erase }
+    if (!hasErase) {
+        return if (existing.size >= cap) existing else (existing + fresh).take(cap)
+    }
+    val combined = ArrayList<BrushStamp>(existing.size + fresh.size)
+    combined.addAll(existing)
+    combined.addAll(fresh)
+
+    val n = combined.size
+    val lx = DoubleArray(n)
+    val ly = DoubleArray(n)
+    val lr = DoubleArray(n)
+    val residual = DoubleArray(n)
+    for (i in 0 until n) {
+        val s = combined[i]
+        val (x, y) = LocalEdits.toLongEdge(s.x, s.y, aspect)
+        lx[i] = x
+        ly[i] = y
+        lr[i] = s.radius.coerceIn(1e-4, 1.0)
+        residual[i] = s.flow.coerceIn(0.0, 1.0)
+    }
+
+    // Any positive stamp whose entire disc is wiped below 2.5% by subsequent erasers can be removed.
+    for (j in 0 until n) {
+        val er = combined[j]
+        if (!er.erase) continue
+        val sr = lr[j]
+        val soft = er.softness.coerceIn(0.001, 1.0)
+        val sflow = residual[j]
+        if (sflow <= 0.0) continue
+        val sx = lx[j]
+        val sy = ly[j]
+        for (i in 0 until j) {
+            if (combined[i].erase || residual[i] < 0.025) continue
+            val dMax = hypot(lx[i] - sx, ly[i] - sy) + lr[i]
+            if (dMax >= sr) continue
+            val minF = sflow * (1.0 - smoothStep01(1.0 - soft, 1.0, dMax / sr))
+            residual[i] *= (1.0 - minF)
+        }
+    }
+
+    val kept = ArrayList<BrushStamp>(min(n, cap))
+    var seenPositive = false
+    for (i in 0 until n) {
+        val s = combined[i]
+        if (!s.erase) {
+            if (residual[i] >= 0.025) {
+                kept += s
+                seenPositive = true
+            }
+        } else if (seenPositive && s.flow > 0.005) {
+            // Leading erase stamps before the first surviving positive stamp act on 0 coverage and are no-ops.
+            kept += s
+        }
+    }
+
+    if (kept.size <= cap) return kept
+
+    // Still above cap (e.g. tiny eraser strokes over 4,000 giant overlapping positive stamps):
+    // attenuate overlapped positive stamps under the fresh erasers, then coalesce closest consecutive same-mode dabs.
+    val freshStart = max(0, kept.size - fresh.size)
+    for (j in freshStart until kept.size) {
+        val er = kept[j]
+        if (!er.erase) continue
+        val (sx, sy) = LocalEdits.toLongEdge(er.x, er.y, aspect)
+        val sr = er.radius.coerceIn(1e-4, 1.0)
+        val soft = er.softness.coerceIn(0.001, 1.0)
+        val sflow = er.flow.coerceIn(0.0, 1.0)
+        for (i in 0 until j) {
+            val p = kept[i]
+            if (p.erase) continue
+            val (px, py) = LocalEdits.toLongEdge(p.x, p.y, aspect)
+            val pr = p.radius.coerceIn(1e-4, 1.0)
+            val dist = hypot(px - sx, py - sy)
+            if (dist >= pr + sr) continue
+            val reach = max(sr, pr + sr)
+            val w = sflow * (1.0 - smoothStep01((1.0 - soft) * 0.5, 1.0, dist / reach)) *
+                min(1.0, (sr * sr) / max(pr * pr, 1e-6))
+            val nextFlow = p.flow * (1.0 - w * 0.5)
+            kept[i] = p.copy(flow = nextFlow)
+        }
+    }
+    val compacted = ArrayList<BrushStamp>(kept.size)
+    var hasPos = false
+    for (s in kept) {
+        if (!s.erase) {
+            if (s.flow >= 0.025) { compacted += s; hasPos = true }
+        } else if (hasPos && s.flow > 0.005) {
+            compacted += s
+        }
+    }
+    while (compacted.size > cap) {
+        var bestIdx = -1
+        var bestDist2 = Double.POSITIVE_INFINITY
+        for (i in 0 until compacted.size - 1) {
+            val a = compacted[i]
+            val b = compacted[i + 1]
+            if (a.erase != b.erase) continue
+            val dx = a.x - b.x
+            val dy = a.y - b.y
+            val d2 = dx * dx + dy * dy
+            if (d2 < bestDist2) {
+                bestDist2 = d2
+                bestIdx = i
+            }
+        }
+        if (bestIdx >= 0) {
+            val a = compacted[bestIdx]
+            val b = compacted[bestIdx + 1]
+            val mergedFlow = (1.0 - (1.0 - a.flow) * (1.0 - b.flow)).coerceIn(0.01, 1.0)
+            val wa = a.flow / max(a.flow + b.flow, 1e-6)
+            val wb = 1.0 - wa
+            compacted[bestIdx] = BrushStamp(
+                x = a.x * wa + b.x * wb,
+                y = a.y * wa + b.y * wb,
+                radius = max(a.radius, b.radius),
+                softness = a.softness * wa + b.softness * wb,
+                flow = mergedFlow,
+                erase = a.erase,
+            )
+            compacted.removeAt(bestIdx + 1)
+        } else {
+            compacted.removeAt(0)
+        }
+    }
+    return compacted
+}
+
 /** The selected mask's coverage as a small red picture, scaled up under the handles. */
 private fun coverImage(m: EditMask, aspect: Double): ImageBitmap {
     val long = if (m.kind == MaskKind.BRUSH) 96 else 160
@@ -316,28 +463,96 @@ private fun coverImage(m: EditMask, aspect: Double): ImageBitmap {
     val bh = if (aspect >= 1) max(1, (long / aspect).roundToInt()) else long
     val px = IntArray(bw * bh)
     val k = (m.amount / 100).coerceIn(0.0, 1.0)
-    // The brush in long-edge units once, not per pixel.
-    val st = if (m.kind == MaskKind.BRUSH) m.stamps.map {
-        val (x, y) = LocalEdits.toLongEdge(it.x, it.y, aspect)
-        doubleArrayOf(x, y, it.radius.coerceIn(1e-4, 1.0), it.softness.coerceIn(0.001, 1.0), it.flow, if (it.erase) 1.0 else 0.0)
-    } else emptyList()
-    for (y in 0 until bh) for (x in 0 until bw) {
-        val u = (x + 0.5) / bw
-        val v = (y + 0.5) / bh
-        val c = if (m.kind != MaskKind.BRUSH) LocalEdits.coverage(m, u, v, aspect) else {
-            val (lx, ly) = LocalEdits.toLongEdge(u, v, aspect)
-            var acc = 0.0
-            for (s in st) {
-                val d2 = (lx - s[0]) * (lx - s[0]) + (ly - s[1]) * (ly - s[1])
-                if (d2 >= s[2] * s[2]) continue
-                val t = ((sqrt(d2) / s[2] - (1 - s[3])) / s[3]).coerceIn(0.0, 1.0)
-                val f = s[4] * (1 - t * t * (3 - 2 * t))
-                acc = if (s[5] > 0) acc * (1 - f) else acc + f * (1 - acc)
-            }
-            (if (m.inverted) 1 - acc else acc).coerceIn(0.0, 1.0)
+    if (m.kind != MaskKind.BRUSH) {
+        for (y in 0 until bh) for (x in 0 until bw) {
+            val u = (x + 0.5) / bw
+            val v = (y + 0.5) / bh
+            val c = LocalEdits.coverage(m, u, v, aspect)
+            val a = (c * k * 0.45 * 255).roundToInt().coerceIn(0, 255)
+            px[y * bw + x] = (a shl 24) or 0xD92626
         }
-        val a = (c * k * 0.45 * 255).roundToInt().coerceIn(0, 255)
-        px[y * bw + x] = (a shl 24) or 0xD92626
+        return Bitmap.createBitmap(px, bw, bh, Bitmap.Config.ARGB_8888).asImageBitmap()
+    }
+
+    // Bin brush stamps into a 32x32 long-edge spatial grid (matching C++ layer2_local.hpp)
+    // so each pixel only evaluates stamps overlapping its cell in paint order.
+    val stamps = m.stamps
+    val n = stamps.size
+    val sx = DoubleArray(n)
+    val sy = DoubleArray(n)
+    val sr = DoubleArray(n)
+    val sr2 = DoubleArray(n)
+    val ssoft = DoubleArray(n)
+    val sflow = DoubleArray(n)
+    val serase = BooleanArray(n)
+    val cx0 = IntArray(n)
+    val cx1 = IntArray(n) { -1 }
+    val cy0 = IntArray(n)
+    val cy1 = IntArray(n) { -1 }
+    val cells = MASK_GRID * MASK_GRID
+    val counts = IntArray(cells)
+    for (i in 0 until n) {
+        val s = stamps[i]
+        val (x, y) = LocalEdits.toLongEdge(s.x, s.y, aspect)
+        val r = s.radius.coerceIn(1e-4, 1.0)
+        sx[i] = x
+        sy[i] = y
+        sr[i] = r
+        sr2[i] = r * r
+        ssoft[i] = s.softness.coerceIn(0.001, 1.0)
+        sflow[i] = s.flow.coerceIn(0.0, 1.0)
+        serase[i] = s.erase
+        if (x + r < 0.0 || x - r > 1.0 || y + r < 0.0 || y - r > 1.0) continue
+        val x0 = floor((x - r) * MASK_GRID).toInt().coerceIn(0, MASK_GRID - 1)
+        val x1 = floor((x + r) * MASK_GRID).toInt().coerceIn(0, MASK_GRID - 1)
+        val y0 = floor((y - r) * MASK_GRID).toInt().coerceIn(0, MASK_GRID - 1)
+        val y1 = floor((y + r) * MASK_GRID).toInt().coerceIn(0, MASK_GRID - 1)
+        cx0[i] = x0; cx1[i] = x1; cy0[i] = y0; cy1[i] = y1
+        for (cy in y0..y1) {
+            val rowOff = cy * MASK_GRID
+            for (cx in x0..x1) counts[rowOff + cx]++
+        }
+    }
+    val offsets = IntArray(cells + 1)
+    for (c in 0 until cells) offsets[c + 1] = offsets[c] + counts[c]
+    val cursor = offsets.copyOf()
+    val binned = IntArray(offsets[cells])
+    for (i in 0 until n) {
+        val x1 = cx1[i]
+        if (x1 < 0) continue
+        val x0 = cx0[i]
+        for (cy in cy0[i]..cy1[i]) {
+            val rowOff = cy * MASK_GRID
+            for (cx in x0..x1) {
+                val cell = rowOff + cx
+                binned[cursor[cell]++] = i
+            }
+        }
+    }
+
+    for (y in 0 until bh) {
+        val v = (y + 0.5) / bh
+        for (x in 0 until bw) {
+            val u = (x + 0.5) / bw
+            val (lx, ly) = LocalEdits.toLongEdge(u, v, aspect)
+            val cell = floor(ly * MASK_GRID).toInt().coerceIn(0, MASK_GRID - 1) * MASK_GRID +
+                floor(lx * MASK_GRID).toInt().coerceIn(0, MASK_GRID - 1)
+            var acc = 0.0
+            for (idx in offsets[cell] until offsets[cell + 1]) {
+                val i = binned[idx]
+                val dx = lx - sx[i]
+                val dy = ly - sy[i]
+                val d2 = dx * dx + dy * dy
+                if (d2 >= sr2[i]) continue
+                val soft = ssoft[i]
+                val t = ((sqrt(d2) / sr[i] - (1.0 - soft)) / soft).coerceIn(0.0, 1.0)
+                val f = sflow[i] * (1.0 - t * t * (3.0 - 2.0 * t))
+                acc = if (serase[i]) acc * (1.0 - f) else acc + f * (1.0 - acc)
+            }
+            val c = (if (m.inverted) 1.0 - acc else acc).coerceIn(0.0, 1.0)
+            val a = (c * k * 0.45 * 255).roundToInt().coerceIn(0, 255)
+            px[y * bw + x] = (a shl 24) or 0xD92626
+        }
     }
     return Bitmap.createBitmap(px, bw, bh, Bitmap.Config.ARGB_8888).asImageBitmap()
 }
@@ -431,8 +646,8 @@ internal fun MaskOverlay(ui: UiState, modifier: Modifier) {
                             if (k == n) last = px to py
                         }
                         if (fresh.isNotEmpty()) vm.setMask(i) { m ->
-                            if (m.stamps.size >= LocalEdits.MAX_STAMPS) m
-                            else m.copy(stamps = (m.stamps + fresh).take(LocalEdits.MAX_STAMPS))
+                            val updated = applyBrushStamps(m.stamps, fresh, aspect)
+                            if (updated === m.stamps) m else m.copy(stamps = updated)
                         }
                     }
                 } finally {

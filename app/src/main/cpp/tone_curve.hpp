@@ -10,12 +10,13 @@
 
 namespace spk::android {
 
-// Validated, strictly increasing control points; the caller retains them.
+// Validated, strictly increasing control points; owned by value so temporaries are safe.
 // Keep the sequential slope limiter and Hermite expression from upstream.
 class ToneCurve {
 public:
-    explicit ToneCurve(const std::vector<std::array<double, 2>>& points) : p_(points), m_(points.size()) {
+    explicit ToneCurve(std::vector<std::array<double, 2>> points) : p_(std::move(points)), m_(p_.size()) {
         const size_t n = p_.size();
+        if (n < 2) return;
         std::vector<double> d(n - 1);
         for (size_t i = 0; i + 1 < n; ++i)
             d[i] = (p_[i + 1][1] - p_[i][1]) / std::max(p_[i + 1][0] - p_[i][0], 1e-6);
@@ -30,6 +31,8 @@ public:
 
     double at(double x) const {
         const size_t n = p_.size();
+        if (n == 0) return std::clamp(x, 0.0, 1.0);
+        if (n == 1) return std::clamp(p_[0][1], 0.0, 1.0);
         if (x <= p_.front()[0]) return p_.front()[1];
         if (x >= p_.back()[0]) return p_.back()[1];
         size_t i = 0;
@@ -40,7 +43,7 @@ public:
     }
 
 private:
-    const std::vector<std::array<double, 2>>& p_;
+    std::vector<std::array<double, 2>> p_;
     std::vector<double> m_;
 };
 

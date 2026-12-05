@@ -161,7 +161,7 @@ internal object FilmDevelop {
      * where the shader will not compile (the caller cross-fades instead).
      */
     fun swapEffect(size: Size, t: Float, seed: Float): androidx.compose.ui.graphics.RenderEffect? {
-        if (Build.VERSION.SDK_INT < 33 || cpuOnly || size.width < 1f) return null
+        if (Build.VERSION.SDK_INT < 33 || cpuOnly || size.width < 1f || size.height < 1f) return null
         val sh = Swap.shader ?: return null
         sh.setFloatUniform("uSize", size.width, size.height)
         sh.setFloatUniform("uT", t)

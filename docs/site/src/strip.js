@@ -36,8 +36,18 @@ function frameTexture(img, edge, n) {
   g.textBaseline = 'middle';
   const ey = h - (h - FH * PX) / 4 + 0.15 * PX;
   g.fillText(edge, fx + 1.2 * PX, ey);
+  const rightText = `${n}   ${n}A`;
   g.textAlign = 'right';
-  g.fillText(`▸ ${n}   ${n}A`, fx + FW * PX - 1.2 * PX, ey);
+  const rightX = fx + FW * PX - 1.2 * PX;
+  g.fillText(rightText, rightX, ey);
+  const tw = g.measureText(rightText).width;
+  const tx = rightX - tw - 0.85 * PX, ts = 0.52 * PX;
+  g.beginPath();
+  g.moveTo(tx - ts, ey - ts * 0.72);
+  g.lineTo(tx, ey);
+  g.lineTo(tx - ts, ey + ts * 0.72);
+  g.closePath();
+  g.fill();
   const t = new CanvasTexture(c);
   t.colorSpace = SRGBColorSpace;
   t.anisotropy = 8;
@@ -115,11 +125,15 @@ export async function strip(root, frames, { onFrame }) {
   size();
 
   const p = new Vector3(), tan = new Vector3(), side = new Vector3(), eye = new Vector3(), look = new Vector3();
-  let shown = -1, f = 0;
+  let shown = -1, f = 0, dirty = true;
+  addEventListener('resize', () => { dirty = true; });
   return {
     // progress 0..1 through the section; t in seconds
     tick(progress, t) {
       const pos = Math.max(0, Math.min(1, progress)) * (N - 1);
+      const settling = Math.abs(pos - f) > 1e-3;
+      if (!settling && !dirty) return false;
+      dirty = false;
       f += (pos - f) * 0.09;
       const i0 = Math.floor(f), k = f - i0;
       const s = centres[i0] + (centres[Math.min(N - 1, i0 + 1)] - centres[i0]) * k;
@@ -133,6 +147,7 @@ export async function strip(root, frames, { onFrame }) {
       renderer.render(scene, cam);
       const near = Math.round(f);
       if (near !== shown) { shown = near; onFrame?.(near); }
+      return settling;
     },
   };
 }

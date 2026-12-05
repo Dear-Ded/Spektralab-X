@@ -712,25 +712,37 @@ class ProcessingQueue(private val app: Application, private val host: EngineHost
     private fun displayP3Icc(): ByteArray? = p3Icc
 
     object Icc {
-        /** The APP2 ICC_PROFILE chunks of [jpeg], in sequence order and joined; null when it has none. */
+        /** The APP2 ICC_PROFILE chunks of [jpeg], in sequence order and joined; null when it has none or is malformed. */
         fun iccFromJpeg(jpeg: ByteArray): ByteArray? {
+            if (jpeg.size < 4 || (jpeg[0].toInt() and 0xFF) != 0xFF || (jpeg[1].toInt() and 0xFF) != 0xD8) return null
             val tag = "ICC_PROFILE\u0000".toByteArray(Charsets.US_ASCII)
             val chunks = java.util.TreeMap<Int, ByteArray>()
+            var expectedCount = -1
             var i = 2
-            while (i + 4 <= jpeg.size && (jpeg[i].toInt() and 0xFF) == 0xFF) {
-                val marker = jpeg[i + 1].toInt() and 0xFF
-                if (marker == 0xDA || marker == 0xD9) break   // scan data: no more headers
-                val len = ((jpeg[i + 2].toInt() and 0xFF) shl 8) or (jpeg[i + 3].toInt() and 0xFF)
-                if (len < 2 || i + 2 + len > jpeg.size) break
-                val body = i + 4
+            while (i < jpeg.size) {
+                if ((jpeg[i].toInt() and 0xFF) != 0xFF) break
+                while (i < jpeg.size && (jpeg[i].toInt() and 0xFF) == 0xFF) i++
+                if (i >= jpeg.size) break
+                val marker = jpeg[i++].toInt() and 0xFF
+                if (marker == 0x00 || marker == 0xDA || marker == 0xD9) break   // scan data / EOI: no more headers
+                if (marker in 0xD0..0xD8 || marker == 0x01) continue
+                if (i + 2 > jpeg.size) break
+                val len = ((jpeg[i].toInt() and 0xFF) shl 8) or (jpeg[i + 1].toInt() and 0xFF)
+                if (len < 2 || i + len > jpeg.size) break
+                val body = i + 2
                 if (marker == 0xE2 && len >= 2 + tag.size + 2 &&
-                    (tag.indices).all { jpeg[body + it] == tag[it] }) {
+                    tag.indices.all { jpeg[body + it] == tag[it] }) {
                     val seq = jpeg[body + tag.size].toInt() and 0xFF
-                    chunks[seq] = jpeg.copyOfRange(body + tag.size + 2, i + 2 + len)
+                    val count = jpeg[body + tag.size + 1].toInt() and 0xFF
+                    if (count < 1 || seq !in 1..count) return null
+                    if (expectedCount == -1) expectedCount = count
+                    else if (expectedCount != count) return null
+                    if (seq in chunks) return null
+                    chunks[seq] = jpeg.copyOfRange(body + tag.size + 2, i + len)
                 }
-                i += 2 + len
+                i += len
             }
-            if (chunks.isEmpty()) return null
+            if (expectedCount < 1 || chunks.size != expectedCount) return null
             val out = java.io.ByteArrayOutputStream()
             for (c in chunks.values) out.write(c)
             return out.toByteArray()
@@ -871,7 +883,7 @@ class ProcessingQueue(private val app: Application, private val host: EngineHost
                                     }
                                 } else {
                                     val tmpIcc = File(app.cacheDir, "export_p3.icc")
-                                    tmpIcc.writeBytes(p3Icc)
+                                    writeAtomicBytes(tmpIcc, p3Icc)
                                     tmpIcc.absolutePath to "Display P3"
                                 }
                             }
@@ -879,19 +891,19 @@ class ProcessingQueue(private val app: Application, private val host: EngineHost
                                 // ProPhoto: 生成标准 ROMM RGB ICC
                                 val prophotoIcc = IccProfile.generateProPhotoRgb()
                                 val tmpIcc = File(app.cacheDir, "export_prophoto.icc")
-                                tmpIcc.writeBytes(prophotoIcc)
+                                writeAtomicBytes(tmpIcc, prophotoIcc)
                                 tmpIcc.absolutePath to "ProPhoto RGB"
                             }
                             TiffColorSpace.ADOBE_RGB -> {
                                 // Exact 563/256 TRC; Android's named space uses gamma 2.2.
                                 val tmpIcc = File(app.cacheDir, "export_adobe_rgb.icc")
-                                tmpIcc.writeBytes(IccProfile.generateAdobeRgb())
+                                writeAtomicBytes(tmpIcc, IccProfile.generateAdobeRgb())
                                 tmpIcc.absolutePath to job.tiffColorSpace.targetName
                             }
                         }
 
                         withContext(Dispatchers.IO) {
-                            val pfd = app.contentResolver.openFileDescriptor(target, "w") ?: throw EngineException(tr("无法写入文件"))
+                            val pfd = app.contentResolver.openFileDescriptor(target, "wt") ?: throw EngineException(tr("无法写入文件"))
                             pfd.use {
                                 // engineFailure reads this thread's error, so it stays inside.
                                 rendering(job) {

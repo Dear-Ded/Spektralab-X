@@ -174,11 +174,17 @@ class LightTableViewModel(private val app: Application) : AndroidViewModel(app) 
                         store.import(uris) { done -> _state.update { it.copy(importing = uris.size - done) } }
                     }
                     val again = uris.size - added
-                    show(when {
+                    val importedUris = uris.mapTo(HashSet()) { it.toString() }
+                    val unpersisted = store.frames.value.count { it.uri in importedUris && !it.persisted }
+                    val base = when {
                         added == 0 -> tr("这些照片已经在观片台上")
                         again > 0 -> tr("已加入 {0} 张，{1} 张原本就在", added, again)
                         else -> tr("已加入 {0} 张", added)
-                    })
+                    }
+                    val grantNote = if (unpersisted > 0) {
+                        tr("（{0} 张未取得长期访问权限，重启后若失效可从文件或文件夹重新导入）", unpersisted)
+                    } else ""
+                    show(base + grantNote)
                 }
             } finally {
                 _state.update { it.copy(importing = 0) }
@@ -357,8 +363,10 @@ class LightTableViewModel(private val app: Application) : AndroidViewModel(app) 
     fun export(targets: List<Frame>, format: ExportFormat, size: ExportSize, editor: UiState) {
         if (targets.isEmpty()) return
         viewModelScope.launch {
+            val settingsPrefs = app.getSharedPreferences("settings", 0)
+            val defaultEdit = NewPhotoDefaults.startingEdit(editor.catalog, settingsPrefs)
             val cars = withContext(Dispatchers.IO) {
-                targets.map { f -> f to withShootingData(f, store.sidecar(f.id) ?: Sidecar(Edit.NONE)) }
+                targets.map { f -> f to withShootingData(f, store.sidecar(f.id) ?: Sidecar(defaultEdit)) }
             }
             // One at a time: nextId() is unique only once the previous job is in the list.
             for ((f, car) in cars) host.queue.enqueue(jobFor(f, car, format, size, editor))

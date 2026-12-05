@@ -1,0 +1,178 @@
+--- a/engine/src/gpu/vulkan_gpu.cpp
++++ b/engine/src/gpu/vulkan_gpu.cpp
+@@ -808,10 +808,13 @@
+         // dimension starts exactly there), so the threads go out in 1D chunks,
+         // each told its first index through a push constant.
+         const uint32_t test_cap = test_dispatch_groups_x_.load(std::memory_order_relaxed);
+-        const size_t max_x = test_cap ? std::min(test_cap, properties_.limits.maxComputeWorkGroupCount[0])
+-                                     : properties_.limits.maxComputeWorkGroupCount[0];
+-        const size_t wall = (size_t(1) << 24) / spec->workgroup * spec->workgroup;
+-        const size_t chunk_threads = std::min(max_x * spec->workgroup, wall);
++        const uint64_t max_x = test_cap ? std::min(test_cap, properties_.limits.maxComputeWorkGroupCount[0])
++                                        : properties_.limits.maxComputeWorkGroupCount[0];
++        // Adreno 8xx corrupts 1D dispatches at 2^16 (65536 = 0x10000) workgroups
++        // (2^24 threads at local_size_x = 256). Cap chunks at 2^22 threads
++        // (16,384 workgroups) and 64-bit multiply max_x * workgroup.
++        const size_t wall = (size_t(1) << 22) / spec->workgroup * spec->workgroup;
++        const size_t chunk_threads = size_t(std::min<uint64_t>(max_x * uint64_t(spec->workgroup), wall));
+         if (n_threads > size_t(UINT32_MAX)) {
+             error = "Vulkan dispatch exceeds 32-bit thread index";
+             return false;
+@@ -928,6 +931,10 @@
+                 vkCmdBindDescriptorSets(command, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline->layout,
+                                         0, 1, &set, 0, nullptr);
+                 for (size_t first = 0; first < n_threads; first += chunk_threads) {
++                    if (first > 0) {
++                        device_barrier(command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
++                                       VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
++                    }
+                     const size_t count = std::min(chunk_threads, n_threads - first);
+                     const uint32_t base = uint32_t(first);
+                     vkCmdPushConstants(command, pipeline->layout, VK_SHADER_STAGE_COMPUTE_BIT,
+--- a/engine/host/output.cpp
++++ b/engine/host/output.cpp
+@@ -111,6 +111,10 @@
+     const float e_c = pow(1.64f - pow(0.29f, n_), 0.73f);
+     const float inv_FL4 = pow(F_L, 0.25f);
+ 
++    if (!std::isfinite(rgb[0]) || !std::isfinite(rgb[1]) || !std::isfinite(rgb[2])) {
++        rgb[0] = rgb[1] = rgb[2] = 0.0f;
++        return;
++    }
+     const float r = rgb[0], g = rgb[1], b_ = rgb[2];
+     float X = m2x[0] * r + m2x[1] * g + m2x[2] * b_;
+     float Y = m2x[3] * r + m2x[4] * g + m2x[5] * b_;
+@@ -161,12 +165,14 @@
+         Jp = Ln * L_white;
+     }
+ 
+-    const float Lc = std::min(std::max(Jp, L_grid0), L_grid1);
++    if (!std::isfinite(Jp)) Jp = 0.0f;
++    const float Lc = std::min(std::max(L_grid0, Jp), L_grid1);
+     const float Li = (Lc - L_grid0) / (L_grid1 - L_grid0) * float(nL - 1u);
+     int l0 = int(std::floor(Li));
+     l0 = std::min(std::max(l0, 0), int(nL) - 2);
+     const float lf = Li - float(l0);
+-    const float hi_ = (hrad - h_grid0) / h_step;
++    const float hrad_safe = std::isfinite(hrad) ? hrad : 0.0f;
++    const float hi_ = (hrad_safe - h_grid0) / h_step;
+     const float hfl = std::floor(hi_);
+     const int nhi = int(nh);
+     const int h0 = (int(hfl) % nhi + nhi) % nhi;
+--- a/engine/src/shaders/vulkan/spk_iir_boundary_df_acc.comp
++++ b/engine/src/shaders/vulkan/spk_iir_boundary_df_acc.comp
+@@ -69,6 +69,7 @@
+     if (t>=min(threads,meta.value[5])) return;
+     uint channel=t%3u, line=t/3u;
+     uint length=axis==0u ? height : width;
++    if (length == 0u) return;
+     uint stride=axis==0u ? width*3u : 3u;
+     uint base=axis==0u ? line*3u+channel : line*width*3u+channel;
+     if (active_channels.value[channel]==0u) {
+--- a/engine/src/shaders/vulkan/spk_iir_difference_df_acc.comp
++++ b/engine/src/shaders/vulkan/spk_iir_difference_df_acc.comp
+@@ -54,6 +54,7 @@
+     uint accumulate=meta.value[2],axis=meta.value[3],threads=axis==0u?w*3u:h*3u;
+     if(t>=min(threads,meta.value[5]))return;
+     uint c=t%3u,line=t/3u,length=axis==0u?h:w,stride=axis==0u?w*3u:3u;
++    if(length==0u)return;
+     uint base=axis==0u?line*3u+c:line*w*3u+c;
+     if(active_channels.value[c]==0u) {
+         for(uint i=0u;i<length;++i) {
+--- a/engine/src/io/raw_decoder.hpp
++++ b/engine/src/io/raw_decoder.hpp
+@@ -15,6 +15,7 @@
+ // SPEKTRALAB_RAW_THREADS overrides the default min(8, logical CPUs), clamped to
+ // the available logical CPUs. An invalid override is a configuration error.
+ bool raw_openmp_enabled() noexcept;
++void set_raw_worker_override(unsigned workers) noexcept;
+ unsigned raw_worker_limit();
+ 
+ // OpenMP settings belong to the thread making the call. Restore them on every
+--- a/engine/src/io/raw_decoder.cpp
++++ b/engine/src/io/raw_decoder.cpp
+@@ -6,6 +6,7 @@
+ #include <libraw/libraw.h>
+ 
+ #include <algorithm>
++#include <atomic>
+ #include <charconv>
+ #include <chrono>
+ #include <cmath>
+@@ -27,9 +28,11 @@
+ 
+ namespace {
+ thread_local std::uint64_t t_half_size_budget = 0;
++std::atomic<unsigned> g_worker_override{0};
+ }
+ 
+ void set_raw_half_size_budget(std::uint64_t pixels) noexcept { t_half_size_budget = pixels; }
++void set_raw_worker_override(unsigned workers) noexcept { g_worker_override.store(workers, std::memory_order_relaxed); }
+ 
+ bool raw_openmp_enabled() noexcept {
+ #if SPEKTRALAB_RAW_OPENMP
+@@ -42,7 +45,10 @@
+ unsigned raw_worker_limit() {
+     const unsigned available = std::max(1u, std::thread::hardware_concurrency());
+     unsigned requested = std::min(8u, available);
+-    if (const char* value = std::getenv("SPEKTRALAB_RAW_THREADS")) {
++    const unsigned override_workers = g_worker_override.load(std::memory_order_relaxed);
++    if (override_workers > 0) {
++        requested = override_workers;
++    } else if (const char* value = std::getenv("SPEKTRALAB_RAW_THREADS")) {
+         const char* end = value + std::strlen(value);
+         const auto parsed = std::from_chars(value, end, requested);
+         if (parsed.ec != std::errc{} || parsed.ptr != end || requested == 0)
+--- a/engine/CMakeLists.txt
++++ b/engine/CMakeLists.txt
+@@ -119,9 +119,16 @@
+               "$ENV{VULKAN_SDK}/include"
+         NO_CMAKE_FIND_ROOT_PATH)
+     find_program(SPEKTRALAB_GLSLANG NAMES glslangValidator glslang
+-        HINTS "$ENV{VULKAN_SDK}/Bin" "$ENV{VULKAN_SDK}/bin")
+-
+-    if(SPEKTRALAB_VULKAN_HEADERS AND SPEKTRALAB_GLSLANG)
++        HINTS "$ENV{VULKAN_SDK}/Bin" "$ENV{VULKAN_SDK}/bin"
++        NO_CMAKE_FIND_ROOT_PATH)
++    if(NOT SPEKTRALAB_GLSLANG)
++        file(GLOB spk_ndk_shader_dirs "${ANDROID_NDK}/shader-tools/*")
++        find_program(SPEKTRALAB_GLSLC NAMES glslc
++            HINTS ${spk_ndk_shader_dirs} "$ENV{VULKAN_SDK}/Bin" "$ENV{VULKAN_SDK}/bin"
++            NO_CMAKE_FIND_ROOT_PATH)
++    endif()
++
++    if(SPEKTRALAB_VULKAN_HEADERS AND (SPEKTRALAB_GLSLANG OR SPEKTRALAB_GLSLC))
+         # volk, compiled once as C, with the platform's loader name built in.
+         add_library(spk_volk STATIC third_party/volk/volk.c)
+         set_target_properties(spk_volk PROPERTIES POSITION_INDEPENDENT_CODE ON LINKER_LANGUAGE C)
+@@ -153,13 +160,23 @@
+         foreach(kernel ${SPEKTRALAB_VULKAN_KERNELS})
+             set(shader "${CMAKE_CURRENT_SOURCE_DIR}/src/shaders/vulkan/${kernel}.comp")
+             set(spirv "${vulkan_shader_dir}/${kernel}.spv")
+-            add_custom_command(OUTPUT "${spirv}"
+-                COMMAND "${CMAKE_COMMAND}" -E make_directory "${vulkan_shader_dir}"
+-                COMMAND "${SPEKTRALAB_GLSLANG}" -V --target-env vulkan1.0
+-                        "-I${CMAKE_CURRENT_SOURCE_DIR}/src/shaders/vulkan"
+-                        -o "${spirv}" "${shader}"
+-                DEPENDS "${shader}" ${vulkan_includes}
+-                VERBATIM)
++            if(SPEKTRALAB_GLSLANG)
++                add_custom_command(OUTPUT "${spirv}"
++                    COMMAND "${CMAKE_COMMAND}" -E make_directory "${vulkan_shader_dir}"
++                    COMMAND "${SPEKTRALAB_GLSLANG}" -V --target-env vulkan1.0
++                            "-I${CMAKE_CURRENT_SOURCE_DIR}/src/shaders/vulkan"
++                            -o "${spirv}" "${shader}"
++                    DEPENDS "${shader}" ${vulkan_includes}
++                    VERBATIM)
++            else()
++                add_custom_command(OUTPUT "${spirv}"
++                    COMMAND "${CMAKE_COMMAND}" -E make_directory "${vulkan_shader_dir}"
++                    COMMAND "${SPEKTRALAB_GLSLC}" --target-env=vulkan1.0 -fshader-stage=compute
++                            "-I${CMAKE_CURRENT_SOURCE_DIR}/src/shaders/vulkan"
++                            -o "${spirv}" "${shader}"
++                    DEPENDS "${shader}" ${vulkan_includes}
++                    VERBATIM)
++            endif()
+             list(APPEND vulkan_spirv "${spirv}")
+         endforeach()
+         set(SPEKTRALAB_VULKAN_SPIRV ${vulkan_spirv} CACHE INTERNAL "")

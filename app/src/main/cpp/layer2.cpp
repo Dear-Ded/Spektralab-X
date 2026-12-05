@@ -154,34 +154,38 @@ Layer2::Layer2(const std::vector<float>& v) {
     if (!any) return;
     identity_ = false;
     auto at = [&](int i) { return std::isfinite(v[i]) ? v[i] : 0.0f; };
+    auto clamped = [&](int i, float lo, float hi) { return std::clamp(at(i), lo, hi); };
 
-    const float t = at(kTemperature) / 100, g = at(kTint) / 100;
+    const float t = clamped(kTemperature, -100.0f, 100.0f) / 100;
+    const float g = clamped(kTint, -100.0f, 100.0f) / 100;
     wb_[0] = 1 + 0.18f * t; wb_[1] = 1 - 0.12f * g; wb_[2] = 1 - 0.18f * t;
     // pow(pow(c, 2.2) * 2^ev, 1/2.2) is c * 2^(ev/2.2): the same, without two pows a pixel.
-    exposure_gain_ = std::pow(2.0f, at(kExposure) / 2.2f);
-    linear_exposure_gain_ = std::exp2(double(at(kExposure)));
-    encoded_exposure_gain_ = std::exp2(double(at(kExposure)) / 1.8);
-    contrast_ = at(kContrast) / 100;
-    brightness_ = at(kBrightness) / 100;
-    saturation_ = 1 + at(kSaturation) / 100;
-    vibrance_ = at(kVibrance) / 100;
-    highlights_ = at(kHighlights) / 100;
-    shadows_ = at(kShadows) / 100;
-    black_ = at(kBlackPoint) / 100;
-    white_ = at(kWhitePoint) / 100;
-    fade_ = at(kFade) / 100 * 0.15f;
-    vignette_ = at(kVignette) / 100;
-    vignette_mid_ = (std::isfinite(v[kVignetteMid]) ? v[kVignetteMid] : 50.0f) / 100;
+    const float ev = clamped(kExposure, -10.0f, 10.0f);
+    exposure_gain_ = std::pow(2.0f, ev / 2.2f);
+    linear_exposure_gain_ = std::exp2(double(ev));
+    encoded_exposure_gain_ = std::exp2(double(ev) / 1.8);
+    contrast_ = clamped(kContrast, -100.0f, 100.0f) / 100;
+    brightness_ = clamped(kBrightness, -100.0f, 100.0f) / 100;
+    saturation_ = 1 + clamped(kSaturation, -100.0f, 100.0f) / 100;
+    vibrance_ = clamped(kVibrance, -100.0f, 100.0f) / 100;
+    highlights_ = clamped(kHighlights, -100.0f, 100.0f) / 100;
+    shadows_ = clamped(kShadows, -100.0f, 100.0f) / 100;
+    black_ = clamped(kBlackPoint, -100.0f, 100.0f) / 100;
+    white_ = clamped(kWhitePoint, -100.0f, 100.0f) / 100;
+    fade_ = clamped(kFade, -100.0f, 100.0f) / 100 * 0.15f;
+    vignette_ = clamped(kVignette, -100.0f, 100.0f) / 100;
+    vignette_mid_ = std::clamp(std::isfinite(v[kVignetteMid]) ? v[kVignetteMid] : 50.0f, 0.0f, 100.0f) / 100;
     for (int z = 0; z < 4; ++z) {
-        const float hue = at(kCbMaster + 3 * z), sat = at(kCbMaster + 3 * z + 1) / 100;
+        const float hue = clamped(kCbMaster + 3 * z, -360.0f, 360.0f);
+        const float sat = clamped(kCbMaster + 3 * z + 1, -100.0f, 100.0f) / 100;
         wheel(hue, sat, cb_[z]);
         // x 0.25, as upstream's grade (view_process.cpp u[28..31], Adjustments.swift cbLum).
-        cb_lum_[z] = at(kCbMaster + 3 * z + 2) / 100 * 0.25f;
+        cb_lum_[z] = clamped(kCbMaster + 3 * z + 2, -100.0f, 100.0f) / 100 * 0.25f;
         if (sat != 0 || cb_lum_[z] != 0) cb_active_ = true;
     }
     for (int b = 0; b < 8; ++b)
         for (int k = 0; k < 3; ++k) {
-            hsl_[b][k] = at(kHsl + 3 * b + k) / 100;
+            hsl_[b][k] = clamped(kHsl + 3 * b + k, -100.0f, 100.0f) / 100;
             if (hsl_[b][k] != 0) hsl_active_ = true;
         }
     if (brightness_ != 0) {
@@ -197,13 +201,17 @@ void Layer2::set_lut(std::shared_ptr<const ColourTable> lut, float strength) {
     lut_strength_ = lut_ ? s : 0;
 }
 
-void Layer2::apply(float& r, float& g, float& b, float u, float v, const Frame& f, bool unquantised) const {
+void Layer2::apply_colour_table(float& r, float& g, float& b) const {
     if (lut_) {
         float lr = r, lg = g, lb = b;
         lut_->apply(lr, lg, lb);
         r += (lr - r) * lut_strength_; g += (lg - g) * lut_strength_; b += (lb - b) * lut_strength_;
-        if (identity_) return;   // the table alone: the sliders are all neutral
     }
+}
+
+void Layer2::apply(float& r, float& g, float& b, float u, float v, const Frame& f, bool unquantised) const {
+    apply_colour_table(r, g, b);
+    if (lut_ && identity_) return;   // the table alone: the sliders are all neutral
     float c[3] = {r * wb_[0], g * wb_[1], b * wb_[2]};
     if (unquantised ? linear_exposure_gain_ != 1.0 : exposure_gain_ != 1.0f) {
         for (float& x : c) {

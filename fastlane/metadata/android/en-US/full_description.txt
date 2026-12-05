@@ -5,16 +5,14 @@ It is not a filter: the photo is exposed spectrally onto a physical film model, 
 <b>Features</b>
 <ul>
 <li>Camera RAW (DNG, CR3, NEF, ARW, RAF and more, via LibRaw) and phone photos (JPEG, HEIC, PNG, WebP, keeping Display P3)</li>
-<li>30+ colour negative, slide and black-and-white films and papers, with a live preview strip</li>
-<li>Exposure, RAW white balance, print exposure, Y/M filtration, grain, halation, glare</li>
-<li>Crop, rotate, flip, film edge (135, half frame, XPan, 120 formats) and date back</li>
-<li>Presets, undo/redo, histogram, hold to compare, 1:1 grain view</li>
-<li>Export JPEG (shooting EXIF kept, location only if you turn it on) or 16-bit TIFF</li>
+<li>87 style presets and 30+ colour negative, slide, motion-picture and black-and-white films and papers, with a live preview strip</li>
+<li>Exposure, RAW white balance, print exposure, Y/M filtration, grain, halation, glare, curves, colour wheels and masks</li>
+<li>Crop, rotate, flip, film edge (135, half frame, XPan, 120 formats), EXIF data bars and date back</li>
+<li>Light table roll curation, star ratings, batch paste and contact sheet export</li>
+<li>Export JPEG (including full-resolution 4:4:4), 16-bit TIFF (with embedded ICC) or HEIF; Simplified Chinese and English UI</li>
 </ul>
 
-Free, no ads, no in-app purchases. Online only to check for updates; no data collection, and photos never leave the phone. Open source (GPL-3.0); the official build is free and published only on GitHub Releases.
+Free, no ads, no in-app purchases. Online by default only to check for updates (with optional bring-your-own-key AI darkroom assistant); no analytics or telemetry. Open source (GPL-3.0); the official build is free and published only on GitHub Releases.
 
 <b>Status</b>
-Beta, under rapid development, not yet tested on real devices at scale; community feedback is needed. Built by one independent developer working with AI assistants (Claude, GPT, Grok and DeepSeek). Once the Xiaomi-tuned version is stable for daily use, separate projects are planned for a general Android version, Windows and iOS.
-
-<i>The interface is Simplified Chinese only for now.</i>
+Alpha, under active development, not yet tested on real devices at scale; community feedback is welcome. Built by an independent developer with AI assistance.

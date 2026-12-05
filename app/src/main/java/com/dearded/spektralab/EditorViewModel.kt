@@ -60,6 +60,7 @@ data class UiState(
     val edit: Edit = Edit(),
     val image: Bitmap? = null,
     val imageTier: String = "",
+    val imageVersion: Long = 0L,
     /** The frame before any film, shown while the preview is held down. */
     val before: Bitmap? = null,
     /** Changes even when the same URI is reopened with a different decode or white balance. */
@@ -432,7 +433,9 @@ class EditorViewModel internal constructor(private val app: Application, startEn
             }
             // Allocate the replacement UI before transferring native ownership.
             val nextUi = _ui.value.copy(
-                    busy = null, edit = edit, image = null, imageTier = "", before = before, exif = nextExif,
+                    busy = null, edit = edit, image = null, imageTier = "",
+                    imageVersion = _ui.value.imageVersion + 1,
+                    before = before, exif = nextExif,
                     previewSource = _ui.value.previewSource + 1, detail = null, loadingDetail = false,
                     canUndo = if (resetHistory) false else history.canUndo,
                     canRedo = if (resetHistory) false else history.canRedo,
@@ -471,7 +474,7 @@ class EditorViewModel internal constructor(private val app: Application, startEn
                     sourceExif = nextExif
                     lastOpenedAny = true
                     if (resetHistory) {
-                        openedEdit = if (savedEdit != null) requested else edit
+                        openedEdit = NewPhotoDefaults.startingEdit(_ui.value.catalog, prefs, nextExif, edit)
                         history.clear()
                     }
                     val historyMove = change?.historyMove
@@ -569,6 +572,26 @@ class EditorViewModel internal constructor(private val app: Application, startEn
             return
         }
         applyEdit(edit, record = true)
+    }
+
+    internal suspend fun whiteBalanceReference(edit: Edit, source: Long): WhiteBalanceReference? {
+        val reference = try { withContext(EngineThread.dispatcher) {
+            if (session == 0L || _ui.value.busy != null || _ui.value.previewSource != source ||
+                wanted != edit || applied != edit || override != null) return@withContext null
+            applyLook(edit.look)
+            NativeEngine.whiteBalanceReferenceV1(session)?.let(WhiteBalanceReference::fromNative)
+        } } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+        return reference.takeIf { _ui.value.previewSource == source && _ui.value.edit == edit && _ui.value.busy == null }
+    }
+
+    internal fun applyWhiteBalancePick(edit: Edit, source: Long, pick: WhiteBalancePick) {
+        if (_ui.value.previewSource != source || _ui.value.edit != edit || _ui.value.busy != null) {
+            showMessage(tr("照片或调整已改变，请重新取样")); return
+        }
+        history.endGroup()
+        update(edit.copy(look = edit.look.copy(temperature = pick.temperature, tint = pick.tint)))
+        history.endGroup()
+        showMessage(tr("已校正色温和色调，可撤销"))
     }
 
     private fun rememberPair(current: Edit, edit: Edit) {
@@ -776,7 +799,7 @@ class EditorViewModel internal constructor(private val app: Application, startEn
                                 !whites.permits(after) -> AdvisorRenderResult.HIGHLIGHTS_CLIPPED
                                 else -> AdvisorRenderResult.NO_IMPROVEMENT
                             }
-                            synchronized(pool) { spare[frame.tier] = bitmap }
+                            returnSpare(frame.tier, bitmap)
                             return@withContext null
                         }
                     }
@@ -785,9 +808,12 @@ class EditorViewModel internal constructor(private val app: Application, startEn
                 } finally { inFlightTier = null }
             } ?: return result
             val (frame, bitmap) = preview
-            if (!current() || !previewPublication.publish(frame)) return failed
+            if (!current() || !previewPublication.publish(frame)) {
+                returnSpare(frame.tier, bitmap)
+                return failed
+            }
             retire(frame.tier, bitmap)
-            _ui.update { it.copy(image = bitmap, imageTier = frame.tier) }
+            _ui.update { it.copy(image = bitmap, imageTier = frame.tier, imageVersion = it.imageVersion + 1) }
             return AdvisorRenderResult.SHOWN
         } catch (_: OutOfMemoryError) {
             return failed
@@ -924,9 +950,10 @@ class EditorViewModel internal constructor(private val app: Application, startEn
      * brings the edit back.
      */
     fun resetAll() {
-        val opened = openedEdit ?: return
-        if (_ui.value.exporting) return
-        applyEdit(opened, record = true)
+        if (!_ui.value.hasImage || _ui.value.exporting) return
+        val clean = NewPhotoDefaults.startingEdit(_ui.value.catalog, prefs, sourceExif, _ui.value.edit)
+        openedEdit = clean
+        applyEdit(clean, record = true)
         val src = _ui.value.source
         val uri = lastUri
         if (src != null && uri != null && src.kind == "raw" && (src.wbK != 0.0 || src.wbTint != 0.0))
@@ -1114,9 +1141,9 @@ class EditorViewModel internal constructor(private val app: Application, startEn
                     if (!target.sameRenderInputAs(applied)) return@withContext null
                     applyWanted(intent)?.let { throw EngineException(tr("参数无效：{0}", it)) }
                     identity = previewPublication.frame(session, appliedIntent, tier, sessionOutput)
-                    val reuse = synchronized(pool) { spare.remove(tier) }?.takeIf { !it.isRecycled }
+                    val reuse = takeSpare(tier)
                     val bitmap = NativeEngine.repack(session, reuse)?.also { DisplayColor.tagOutput(it, sessionOutput) }
-                    if (bitmap == null && reuse != null) synchronized(pool) { spare[tier] = reuse }
+                    if (bitmap == null && reuse != null) returnSpare(tier, reuse)
                     bitmap?.prepareToDraw()
                     bitmap
                 }
@@ -1127,11 +1154,15 @@ class EditorViewModel internal constructor(private val app: Application, startEn
             }
             // Nothing kept to re-pack (a fresh session): develop instead.
             if (out == null) { renders.trySend(Unit); continue }
-            val frame = identity ?: continue
-            if (advisorOwnsPreview || _ui.value.busy != null || !previewPublication.publish(frame)) continue
+            val frame = identity
+            if (frame == null) { returnSpare("preview", out); continue }
+            if (advisorOwnsPreview || _ui.value.busy != null || !previewPublication.publish(frame)) {
+                returnSpare(frame.tier, out)
+                continue
+            }
             val tier = frame.tier
             retire(tier, out)
-            _ui.update { it.copy(image = out, imageTier = tier) }
+            _ui.update { it.copy(image = out, imageTier = tier, imageVersion = it.imageVersion + 1) }
         }
     }
 
@@ -1172,13 +1203,24 @@ class EditorViewModel internal constructor(private val app: Application, startEn
     // written into again (three buffers per tier: shown, cooling, spare).
     private val coolingByTier = HashMap<String, Bitmap>()
 
+    private fun takeSpare(tier: String): Bitmap? = synchronized(pool) {
+        val b = spare.remove(tier) ?: return@synchronized null
+        if (b.isRecycled || b === _ui.value.image || b === shownByTier[tier] || b === coolingByTier[tier]) null else b
+    }
+
+    private fun returnSpare(tier: String, b: Bitmap) = synchronized(pool) {
+        if (!b.isRecycled && b !== _ui.value.image && b !== shownByTier[tier] && b !== coolingByTier[tier]) {
+            spare[tier] = b
+        }
+    }
+
     /** Engine thread. */
     private fun renderPooled(tier: String): Bitmap? {
-        val reuse = synchronized(pool) { spare.remove(tier) }?.takeIf { !it.isRecycled }
+        val reuse = takeSpare(tier)
         // The same render fills the spare, or a new bitmap when the tier changed
         // size (crop, rotation, film edge); either way the frame renders once.
         val out = NativeEngine.renderReuse(session, tier, reuse)?.also { DisplayColor.tagOutput(it, sessionOutput) }
-        if (out == null && reuse != null) synchronized(pool) { spare[tier] = reuse }
+        if (out == null && reuse != null) returnSpare(tier, reuse)
         // Upload to the GPU here, on the engine thread, instead of on the
         // RenderThread during the frame that first shows it (a 30-46 MB upload
         // there is a dropped frame exactly when the sharp preview lands).
@@ -1190,7 +1232,10 @@ class EditorViewModel internal constructor(private val app: Application, startEn
         val previous = shownByTier.put(tier, shown)
         if (previous == null || previous === shown) return@synchronized
         val cooled = coolingByTier.put(tier, previous)
-        if (cooled != null && cooled !== shown && cooled !== previous) spare[tier] = cooled
+        if (cooled != null && cooled !== shown && cooled !== previous &&
+            cooled !== _ui.value.image && !cooled.isRecycled) {
+            spare[tier] = cooled
+        }
     }
 
     private fun clearPool() = synchronized(pool) {
@@ -1255,6 +1300,7 @@ class EditorViewModel internal constructor(private val app: Application, startEn
             }
             // Outside update: its lambda may run more than once.
             if (shown != null) retire(tier, shown)
+            else if (bitmap != null) returnSpare(tier, bitmap)
             if (!advisorOwnsPreview) {
                 val restored = reverted?.takeIf { current && _ui.value.busy == null }
                 if (restored != null) {
@@ -1265,7 +1311,7 @@ class EditorViewModel internal constructor(private val app: Application, startEn
                 }
                 _ui.update {
                     var next = it.copy(rendering = false)
-                    if (shown != null) next = next.copy(image = shown, imageTier = tier)
+                    if (shown != null) next = next.copy(image = shown, imageTier = tier, imageVersion = it.imageVersion + 1)
                     if (restored != null) next = next.copy(edit = restored)
                     if (current && it.busy == null) failure?.let { f -> next = next.copy(message = f) }
                     next
@@ -1575,7 +1621,7 @@ class EditorViewModel internal constructor(private val app: Application, startEn
                         _ui.update { it.copy(busy = null, message = tr("性能测试完成。结果已显示在设置页。")) }
                     }
                     is BenchmarkOutcome.TooHot -> {
-                        val msg = tr("机身温度偏高（热余量 {0}），测试已停止在「{1}」。降温后重试。", "%.2f".format(outcome.headroom), outcome.phase)
+                        val msg = tr("机身温度偏高（热余量 {0}），测试已停止在「{1}」。降温后重试。", "%.2f".format(Locale.ROOT, outcome.headroom), outcome.phase)
                         log("benchmark aborted: too hot at ${outcome.phase}")
                         _ui.update { it.copy(busy = null, message = msg) }
                     }
@@ -1737,5 +1783,41 @@ class EditorViewModel internal constructor(private val app: Application, startEn
             prefs.getString("new_photo_mode", null)
                 ?: if (prefs.getString("default_film", "").orEmpty().isNotEmpty()) NEW_FIXED else NEW_NONE
 
+    }
+}
+
+internal object NewPhotoDefaults {
+    fun startingEdit(
+        catalog: Catalog,
+        prefs: android.content.SharedPreferences,
+        exif: ExifCopy = ExifCopy.NONE,
+        base: Edit = Edit.NONE,
+    ): Edit {
+        val seeded = Edit.withShooting(
+            Edit.NONE.copy(
+                dateOrder = base.dateOrder,
+                dateWithData = base.dateWithData,
+                edgeRealName = base.edgeRealName,
+            ),
+            exif,
+        ).let { if (it.dateText.isEmpty()) it.copy(dateImprint = false) else it }
+        return when (EditorViewModel.newPhotoMode(prefs)) {
+            EditorViewModel.NEW_FIXED -> {
+                val film = prefs.getString("default_film", "").orEmpty()
+                val paper = prefs.getString("default_paper", "").orEmpty()
+                EditorViewModel.withFixedStocks(seeded, catalog, film, paper) ?: catalog.normalize(seeded)
+            }
+            EditorViewModel.NEW_REMEMBER -> {
+                val film = prefs.getString("last_film", "").orEmpty()
+                val paper = prefs.getString("last_paper", "").orEmpty()
+                EditorViewModel.withRememberedStocks(
+                    seeded, catalog, film, paper,
+                    prefs.getBoolean("last_no_film", false),
+                    prefs.getBoolean("last_di", false),
+                    if (prefs.contains("last_scan_film")) prefs.getBoolean("last_scan_film", false) else null,
+                ) ?: catalog.normalize(seeded)
+            }
+            else -> catalog.normalize(seeded)
+        }
     }
 }

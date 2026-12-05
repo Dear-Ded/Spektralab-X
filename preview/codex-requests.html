@@ -340,7 +340,7 @@ function render(){
   let h=header();
   if(m==='Compose'){
     h+=`<div class="edgeLit ${S.phase==='Generating'?'on':''}" id="edge"><div style="display:flex;flex-direction:column;gap:10px">
-      <textarea class="field" id="goal" placeholder="修图目标" ${w?'disabled':''}>${S.goal}</textarea>
+      <textarea class="field" id="goal" placeholder="修图目标" ${w?'disabled':''}></textarea>
       <div class="row"><button class="chipStat ${S.statistics?'on':''}" id="stat" ${w?'disabled':''}><i></i>画面统计</button><div class="spacer"></div>
       ${w?'<button class="tonal" id="cancel">取消</button>':`<button class="primary" id="gen" ${S.goal.trim()?'':'disabled'}>生成草稿</button>`}</div></div></div>
       <div class="row"><button class="reco ${S.consent==='Cinematic'?'chosen':''}" id="cine" ${w?'disabled':''}>电影光影</button>
@@ -380,7 +380,7 @@ function runCinematic(){S.phase='Generating';render();later(2400,()=>{S.phase='R
 function runGoal(){S.phase='Generating';render();later(2400,()=>{S.phase='Ready';S.error='请求超时';render()})}
 function wire(){
   const on=(id,f)=>{const e=document.getElementById(id);if(e)e.onclick=f};
-  const g=$('#goal'); if(g) g.oninput=()=>{S.goal=g.value;const p=$('#gen');if(p)p.disabled=!S.goal.trim()};
+  const g=$('#goal'); if(g){ g.value=S.goal; g.oninput=()=>{S.goal=g.value;const p=$('#gen');if(p)p.disabled=!S.goal.trim()}; }
   on('stat',()=>{S.statistics=!S.statistics;S.consent=null;tick(S.statistics?1700:1100);render()});
   on('cine',()=>recommend('Cinematic')); on('dirb',()=>recommend('Directional'));
   on('cNo',()=>{S.consent=null;render()});

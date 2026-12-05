@@ -114,10 +114,12 @@ android {
             all {
                 it.systemProperty("roborazzi.test.record", "true")
                 it.maxHeapSize = "2g"
-                // Robolectric runs offline from jars Gradle resolved (see robolectricJars).
-                it.dependsOn(robolectricJars)
-                it.systemProperty("robolectric.offline", "true")
-                it.systemProperty("robolectric.dependency.dir", robolectricJarDir.get().asFile.absolutePath)
+                if (it.name.contains("Debug", ignoreCase = true)) {
+                    // Robolectric runs offline from jars Gradle resolved (see robolectricJars).
+                    it.dependsOn(robolectricJars)
+                    it.systemProperty("robolectric.offline", "true")
+                    it.systemProperty("robolectric.dependency.dir", robolectricJarDir.get().asFile.absolutePath)
+                }
                 System.getenv("SPK_LUT_EVIDENCE_DIR")?.let { dir -> it.outputs.dir(dir) }
             }
         }

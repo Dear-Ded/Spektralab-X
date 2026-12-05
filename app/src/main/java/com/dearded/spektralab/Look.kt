@@ -91,8 +91,9 @@ data class Look(
         }
         // Relative to the home point: a style's home is where its finish already
         // sits, so at home it renders exactly as designed (Styles.kt PAD_HOMES).
-        val t = ((tone - toneHome) / 100).coerceIn(-1.0, 1.0)
-        val c = ((colour - colourHome) / 100).coerceIn(-1.0, 1.0)
+        // Each side of home maps linearly onto its full remaining pad span, avoiding dead zones.
+        val t = padAxis(tone, toneHome)
+        val c = padAxis(colour, colourHome)
         if (t == 0.0 && c == 0.0) return base
         val up = maxOf(t, 0.0)
         val down = maxOf(-t, 0.0)
@@ -210,34 +211,74 @@ data class Look(
             "midZone" to { l: Look -> l.midZone }, "highlightZone" to { l: Look -> l.highlightZone },
         )
 
+        /** Piecewise-linear pad offset in -1..1 relative to [home], with no clamping dead zone on either side. */
+        internal fun padAxis(value: Double, home: Double): Double {
+            if (!value.isFinite() || !home.isFinite()) return 0.0
+            val v = value.coerceIn(-100.0, 100.0)
+            val h = home.coerceIn(-100.0, 100.0)
+            val delta = v - h
+            if (delta == 0.0) return 0.0
+            val span = if (delta > 0.0) 100.0 - h else 100.0 + h
+            if (span <= 0.0) return 0.0
+            val normalized = (delta / span).coerceIn(-1.0, 1.0)
+            return if (normalized == 0.0) 0.0 else normalized
+        }
+
+        private fun cleanDouble(x: Double): Double = if (x == 0.0) 0.0 else x
+
         /** Either layout: named keys (format 2) or the old positional "v" array. */
         fun fromJson(o: JSONObject?): Look {
             if (o == null) return NEUTRAL
             o.optJSONArray("v")?.let { if (!o.has("format")) return fromArray(it) }
-            fun num(key: String, default: Double) = o.optDouble(key, default).takeIf { it.isFinite() } ?: default
+            fun num(key: String, default: Double, lo: Double, hi: Double): Double {
+                val raw = o.optDouble(key, default).takeIf { it.isFinite() } ?: default
+                return cleanDouble(raw.coerceIn(lo, hi))
+            }
+            fun hue(raw: Double): Double {
+                if (!raw.isFinite()) return 0.0
+                val wrapped = if (raw in 0.0..360.0) raw else ((raw % 360.0) + 360.0) % 360.0
+                return cleanDouble(wrapped)
+            }
             fun zone(key: String) = o.optJSONObject(key)?.let {
-                Zone(it.optDouble("hue", 0.0), it.optDouble("sat", 0.0), it.optDouble("lum", 0.0))
+                Zone(
+                    hue = hue(it.optDouble("hue", 0.0)),
+                    sat = cleanDouble((it.optDouble("sat", 0.0).takeIf(Double::isFinite) ?: 0.0).coerceIn(0.0, 100.0)),
+                    lum = cleanDouble((it.optDouble("lum", 0.0).takeIf(Double::isFinite) ?: 0.0).coerceIn(-100.0, 100.0)),
+                )
             } ?: Zone()
             val bands = o.optJSONArray("hsl")
+            fun bandComp(arr: JSONArray, idx: Int): Double =
+                cleanDouble((arr.optDouble(idx, 0.0).takeIf(Double::isFinite) ?: 0.0).coerceIn(-100.0, 100.0))
+            val blackDefault = if (!o.has("blackPoint") && o.has("blacks")) o.optDouble("blacks", 0.0) else 0.0
+            val whiteDefault = if (!o.has("whitePoint") && o.has("whites")) o.optDouble("whites", 0.0) else 0.0
             return Look(
-                temperature = num("temperature", 0.0), tint = num("tint", 0.0), exposure = num("exposure", 0.0),
-                contrast = num("contrast", 0.0), brightness = num("brightness", 0.0),
-                saturation = num("saturation", 0.0), vibrance = num("vibrance", 0.0),
-                highlights = num("highlights", 0.0), shadows = num("shadows", 0.0),
-                blackPoint = num("blackPoint", 0.0), whitePoint = num("whitePoint", 0.0), fade = num("fade", 0.0),
-                vignette = num("vignette", 0.0), vignetteMid = num("vignetteMid", 50.0),
+                temperature = num("temperature", 0.0, -100.0, 100.0),
+                tint = num("tint", 0.0, -100.0, 100.0),
+                exposure = num("exposure", 0.0, -5.0, 5.0),
+                contrast = num("contrast", 0.0, -100.0, 100.0),
+                brightness = num("brightness", 0.0, -100.0, 100.0),
+                saturation = num("saturation", 0.0, -100.0, 100.0),
+                vibrance = num("vibrance", 0.0, -100.0, 100.0),
+                highlights = num("highlights", 0.0, -100.0, 100.0),
+                shadows = num("shadows", 0.0, -100.0, 100.0),
+                blackPoint = num("blackPoint", blackDefault, 0.0, 50.0),
+                whitePoint = num("whitePoint", whiteDefault, 0.0, 50.0),
+                fade = num("fade", 0.0, 0.0, 100.0),
+                vignette = num("vignette", 0.0, -100.0, 100.0),
+                vignetteMid = num("vignetteMid", 50.0, 0.0, 100.0),
                 master = zone("master"), shadowZone = zone("shadowZone"), midZone = zone("midZone"),
                 highlightZone = zone("highlightZone"),
                 hsl = List(8) { b ->
-                    bands?.optJSONArray(b)?.let { Band(it.optDouble(0, 0.0), it.optDouble(1, 0.0), it.optDouble(2, 0.0)) } ?: Band()
+                    bands?.optJSONArray(b)?.let { Band(bandComp(it, 0), bandComp(it, 1), bandComp(it, 2)) } ?: Band()
                 },
                 curves = CurveSet.fromJson(o.optJSONObject("curves")),
                 lut = o.optString("lut", ""),
-                lutStrength = num("lutStrength", 1.0).coerceIn(0.0, 1.0),
-                tone = num("tone", 0.0).coerceIn(-100.0, 100.0), colour = num("colour", 0.0).coerceIn(-100.0, 100.0),
-                toneHome = num("toneHome", 0.0).coerceIn(-100.0, 100.0),
-                colourHome = num("colourHome", 0.0).coerceIn(-100.0, 100.0),
-                palette = num("palette", 100.0).coerceIn(0.0, 100.0),
+                lutStrength = num("lutStrength", 1.0, 0.0, 1.0),
+                tone = num("tone", 0.0, -100.0, 100.0),
+                colour = num("colour", 0.0, -100.0, 100.0),
+                toneHome = num("toneHome", 0.0, -100.0, 100.0),
+                colourHome = num("colourHome", 0.0, -100.0, 100.0),
+                palette = num("palette", 100.0, 0.0, 100.0),
                 masks = o.optJSONArray("masks")?.let { a ->
                     (0 until a.length()).mapNotNull { a.optJSONObject(it)?.let(EditMask::fromJson) }.take(LocalEdits.MAX_MASKS)
                 } ?: emptyList(),
@@ -247,14 +288,28 @@ data class Look(
 
         /** Format 1 (0.1.18 and before): [values]' 50 floats in LookIndex order. */
         private fun fromArray(a: JSONArray): Look {
-            val v = DoubleArray(50) { if (it < a.length()) a.optDouble(it, 0.0) else if (it == 13) 50.0 else 0.0 }
-            fun zone(z: Int) = Zone(v[14 + 3 * z], v[15 + 3 * z], v[16 + 3 * z])
+            fun at(idx: Int, default: Double, lo: Double, hi: Double): Double {
+                val raw = if (idx < a.length()) a.optDouble(idx, default) else default
+                val finite = if (raw.isFinite()) raw else default
+                return cleanDouble(finite.coerceIn(lo, hi))
+            }
+            fun zone(z: Int): Zone {
+                val hRaw = if (14 + 3 * z < a.length()) a.optDouble(14 + 3 * z, 0.0) else 0.0
+                val h = if (!hRaw.isFinite()) 0.0 else if (hRaw in 0.0..360.0) hRaw else ((hRaw % 360.0) + 360.0) % 360.0
+                return Zone(cleanDouble(h), at(15 + 3 * z, 0.0, 0.0, 100.0), at(16 + 3 * z, 0.0, -100.0, 100.0))
+            }
             return Look(
-                temperature = v[0], tint = v[1], exposure = v[2], contrast = v[3], brightness = v[4],
-                saturation = v[5], vibrance = v[6], highlights = v[7], shadows = v[8], blackPoint = v[9],
-                whitePoint = v[10], fade = v[11], vignette = v[12], vignetteMid = v[13],
+                temperature = at(0, 0.0, -100.0, 100.0), tint = at(1, 0.0, -100.0, 100.0),
+                exposure = at(2, 0.0, -5.0, 5.0), contrast = at(3, 0.0, -100.0, 100.0),
+                brightness = at(4, 0.0, -100.0, 100.0), saturation = at(5, 0.0, -100.0, 100.0),
+                vibrance = at(6, 0.0, -100.0, 100.0), highlights = at(7, 0.0, -100.0, 100.0),
+                shadows = at(8, 0.0, -100.0, 100.0), blackPoint = at(9, 0.0, 0.0, 50.0),
+                whitePoint = at(10, 0.0, 0.0, 50.0), fade = at(11, 0.0, 0.0, 100.0),
+                vignette = at(12, 0.0, -100.0, 100.0), vignetteMid = at(13, 50.0, 0.0, 100.0),
                 master = zone(0), shadowZone = zone(1), midZone = zone(2), highlightZone = zone(3),
-                hsl = List(8) { b -> Band(v[26 + 3 * b], v[27 + 3 * b], v[28 + 3 * b]) },
+                hsl = List(8) { b ->
+                    Band(at(26 + 3 * b, 0.0, -100.0, 100.0), at(27 + 3 * b, 0.0, -100.0, 100.0), at(28 + 3 * b, 0.0, -100.0, 100.0))
+                },
             )
         }
     }

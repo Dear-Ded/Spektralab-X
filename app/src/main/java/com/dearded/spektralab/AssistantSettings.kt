@@ -97,7 +97,8 @@ internal val LocalAssistantSettings = androidx.compose.runtime.staticComposition
 internal fun AssistantSettingsSheet(port: AssistantSettingsPort, onDismiss: () -> Unit) {
     val s by port.settings.collectAsState()
     var service by remember(s.service) { mutableStateOf(s.service) }
-    var address by remember(s.address) { mutableStateOf(s.address) }
+    var address by remember(s.service, s.address) { mutableStateOf(s.address) }
+    var addressEdited by remember(s.service, s.address) { mutableStateOf(false) }
     var model by remember(s.model) { mutableStateOf(s.model) }
     var key by remember { mutableStateOf("") }
     val busy = s.loading || s.saving
@@ -107,10 +108,14 @@ internal fun AssistantSettingsSheet(port: AssistantSettingsPort, onDismiss: () -
             GroupLabel(tr("服务"))
             PillRow {
                 for (sv in s.services) SelectPill(selected = sv.name == service, onClick = {
-                    service = sv.name; if (model !in sv.models) model = sv.models.firstOrNull().orEmpty()
+                    if (sv.name != service) {
+                        service = sv.name
+                        if (!addressEdited) address = if (sv.name == s.service) s.address else ""
+                        if (model !in sv.models) model = sv.models.firstOrNull().orEmpty()
+                    }
                 }, label = { Text(sv.name) }, enabled = !busy)
             }
-            Field(address, { address = it }, tr("服务地址（https://…，留空用默认）"), !busy, KeyboardType.Uri)
+            Field(address, { address = it; addressEdited = true }, tr("服务地址（https://…，留空用默认）"), !busy, KeyboardType.Uri)
             val models = s.services.firstOrNull { it.name == service }?.models.orEmpty()
             GroupLabel(tr("模型"))
             if (models.isNotEmpty()) PillRow {
@@ -132,7 +137,7 @@ internal fun AssistantSettingsSheet(port: AssistantSettingsPort, onDismiss: () -
                 )
                 if (s.testing) TonalButton(tr("取消")) { port.cancelTest() }
                 else TonalButton(tr("测试连接"), !busy && s.service.isNotBlank()) { port.testConnection() }
-                PrimaryButton(tr("保存"), !busy && service.isNotBlank() && address.isNotBlank() && model.isNotBlank()) {
+                PrimaryButton(tr("保存"), !busy && service.isNotBlank() && model.isNotBlank()) {
                     port.save(service, address.trim(), model.trim(), key.takeIf { it.isNotEmpty() }?.toCharArray())
                     key = ""
                 }

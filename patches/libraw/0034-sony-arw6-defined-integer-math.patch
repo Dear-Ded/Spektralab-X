@@ -1,0 +1,281 @@
+--- a/src/decoders/sony_arw6.cpp
++++ b/src/decoders/sony_arw6.cpp
+@@ -75,13 +75,22 @@
+   return x >= 0x8000 ? x - 0x10000 : x;
+ }
+ 
++static inline int32_t sony_arw6_clamp_i32(int64_t x)
++{
++  if (x < -536870912LL)
++    return -536870912;
++  if (x > 536870911LL)
++    return 536870911;
++  return int32_t(x);
++}
++
+ static inline int32_t sony_arw6_edge_detail(int32_t x, bool odd_mode)
+ {
+-  const int32_t signed_half_step = x > 0 ? 1 : (x < 0 ? -1 : 0);
++  const int64_t signed_half_step = x > 0 ? 1 : (x < 0 ? -1 : 0);
+   const bool is_odd = (x % 2) != 0;
+   const bool use_half_step =
+       odd_mode ? is_odd : (x != 0 && !is_odd);
+-  return 2 * x + (use_half_step ? signed_half_step : 0);
++  return sony_arw6_clamp_i32(2 * int64_t(x) + (use_half_step ? signed_half_step : 0));
+ }
+ 
+ static const ushort sony_arw6_llvc3_curve[4096] = {
+@@ -710,24 +719,22 @@
+ static void sony_arw6_decode_coeff_group(SonyArw6NativeBits &br, int nbits,
+                                          int shift, int32_t vals[4])
+ {
++  sony_arw6_require(shift >= 0 && shift <= 28);
+   for (int i = 0; i < 4; i++)
+   {
+-    uint32_t x = nbits > 0 ? br.read_bits(nbits) : 0;
+-    int32_t v = int32_t(x);
++    const uint32_t x = nbits > 0 ? br.read_bits(nbits) : 0;
++    uint64_t mag = x;
+     if (shift > 0 && x > 0)
+-      v = int32_t(((uint64_t(2) * x + 1) << (shift - 1)) - (x & 1));
+-    vals[i] = v;
++      mag = ((uint64_t(2) * x + 1) << (shift - 1)) - (x & 1);
++    vals[i] = int32_t(std::min<uint64_t>(mag, 536870911ULL));
+   }
+ }
+ 
+ static void sony_arw6_apply_signs(SonyArw6NativeBits &br, int32_t vals[4])
+ {
+   for (int i = 0; i < 4; i++)
+-    if (vals[i] > 0)
+-    {
+-      const uint32_t bit = br.read_bits(1);
+-      vals[i] = vals[i] - 2 * vals[i] * int32_t(bit);
+-    }
++    if (vals[i] > 0 && br.read_bits(1))
++      vals[i] = -vals[i];
+ }
+ 
+ static void sony_arw6_decode_component(SonyArw6NativeBits &br, int groups,
+@@ -975,12 +982,12 @@
+   SonyArw6Plane out(rows, coeffs.cols);
+   for (int y = 0; y < rows; y++)
+   {
+-    int32_t acc = sony_arw6_sign16(coeffs.at(y, 0)) * 2;
+-    out.at(y, 0) = acc / 2 + dc_offset;
++    int64_t acc = int64_t(sony_arw6_sign16(coeffs.at(y, 0))) * 2;
++    out.at(y, 0) = sony_arw6_clamp_i32(acc / 2 + dc_offset);
+     for (int x = 1; x < coeffs.cols; x++)
+     {
+-      acc += sony_arw6_sign16(coeffs.at(y, x)) * 2;
+-      out.at(y, x) = acc / 2 + dc_offset;
++      acc = std::max<int64_t>(-536870912LL, std::min<int64_t>(536870911LL, acc + int64_t(sony_arw6_sign16(coeffs.at(y, x))) * 2));
++      out.at(y, x) = sony_arw6_clamp_i32(acc / 2 + dc_offset);
+     }
+   }
+   return out;
+@@ -1004,18 +1011,18 @@
+   for (int y = 0; y < low.rows; y++)
+     for (int x = 0; x < low.cols; x++)
+     {
+-      const int32_t hp = high.at(y ? y - 1 : 0, x);
+-      const int32_t hc = high.at(y, x);
+-      lo2.at(y, x) = low.at(y, x) - sony_arw6_floor_shift(hp + hc + 2, 2);
++      const int64_t hp = high.at(y ? y - 1 : 0, x);
++      const int64_t hc = high.at(y, x);
++      lo2.at(y, x) = sony_arw6_clamp_i32(int64_t(low.at(y, x)) - sony_arw6_floor_shift(hp + hc + 2, 2));
+     }
+ 
+   SonyArw6Plane out(low.rows * 2, low.cols);
+   for (int y = 0; y < low.rows; y++)
+     for (int x = 0; x < low.cols; x++)
+     {
+-      const int32_t ln = lo2.at(y + 1 < low.rows ? y + 1 : y, x);
+-      const int32_t hi2 =
+-          high.at(y, x) + sony_arw6_floor_shift(lo2.at(y, x) + ln, 1);
++      const int64_t ln = lo2.at(y + 1 < low.rows ? y + 1 : y, x);
++      const int32_t hi2 = sony_arw6_clamp_i32(
++          int64_t(high.at(y, x)) + sony_arw6_floor_shift(int64_t(lo2.at(y, x)) + ln, 1));
+       out.at(y * 2, x) = lo2.at(y, x);
+       out.at(y * 2 + 1, x) = hi2;
+     }
+@@ -1030,18 +1037,18 @@
+   for (int y = 0; y < low.rows; y++)
+     for (int x = 0; x < low.cols; x++)
+     {
+-      const int32_t hp = high.at(y, x ? x - 1 : 0);
+-      const int32_t hc = high.at(y, x);
+-      lo2.at(y, x) = low.at(y, x) - sony_arw6_floor_shift(hp + hc + 2, 2);
++      const int64_t hp = high.at(y, x ? x - 1 : 0);
++      const int64_t hc = high.at(y, x);
++      lo2.at(y, x) = sony_arw6_clamp_i32(int64_t(low.at(y, x)) - sony_arw6_floor_shift(hp + hc + 2, 2));
+     }
+ 
+   SonyArw6Plane out(low.rows, low.cols * 2);
+   for (int y = 0; y < low.rows; y++)
+     for (int x = 0; x < low.cols; x++)
+     {
+-      const int32_t ln = lo2.at(y, x + 1 < low.cols ? x + 1 : x);
+-      const int32_t hi2 =
+-          high.at(y, x) + sony_arw6_floor_shift(lo2.at(y, x) + ln, 1);
++      const int64_t ln = lo2.at(y, x + 1 < low.cols ? x + 1 : x);
++      const int32_t hi2 = sony_arw6_clamp_i32(
++          int64_t(high.at(y, x)) + sony_arw6_floor_shift(int64_t(lo2.at(y, x)) + ln, 1));
+       out.at(y, x * 2) = lo2.at(y, x);
+       out.at(y, x * 2 + 1) = hi2;
+     }
+@@ -1060,22 +1067,22 @@
+   {
+     for (int y = 0; y < low.rows; y++)
+       for (int x = 0; x < low.cols; x++)
+-        lo2.at(y, x) =
+-            low.at(y, x) -
+-            sony_arw6_floor_shift(high.at(y, x) + high.at(y + 1, x) + 2, 2);
++        lo2.at(y, x) = sony_arw6_clamp_i32(
++            int64_t(low.at(y, x)) -
++            sony_arw6_floor_shift(int64_t(high.at(y, x)) + high.at(y + 1, x) + 2, 2));
+ 
+     for (int x = 0; x < high.cols; x++)
+     {
+-      hi2.at(0, x) = high.at(0, x) + lo2.at(0, x);
+-      hi2.at(high.rows - 1, x) = high.at(high.rows - 1, x) +
+-                                 lo2.at(low.rows - 1, x);
++      hi2.at(0, x) = sony_arw6_clamp_i32(int64_t(high.at(0, x)) + lo2.at(0, x));
++      hi2.at(high.rows - 1, x) = sony_arw6_clamp_i32(int64_t(high.at(high.rows - 1, x)) +
++                                                     lo2.at(low.rows - 1, x));
+     }
+     for (int y = 1; y < high.rows - 1; y++)
+       for (int x = 0; x < high.cols; x++)
+-        hi2.at(y, x) = high.at(y, x) +
+-                       sony_arw6_floor_shift(lo2.at(y - 1, x) +
++        hi2.at(y, x) = sony_arw6_clamp_i32(int64_t(high.at(y, x)) +
++                       sony_arw6_floor_shift(int64_t(lo2.at(y - 1, x)) +
+                                                  lo2.at(y, x),
+-                                             1);
++                                             1));
+ 
+     SonyArw6Plane out(low.rows * 2 + 1, low.cols);
+     for (int y = 0; y < low.rows; y++)
+@@ -1093,17 +1100,17 @@
+     for (int x = 0; x < low.cols; x++)
+     {
+       const int next_y = y + 1 < high.rows ? y + 1 : y;
+-      lo2.at(y, x) =
+-          low.at(y, x) -
+-          sony_arw6_floor_shift(high.at(y, x) + high.at(next_y, x) + 2, 2);
++      lo2.at(y, x) = sony_arw6_clamp_i32(
++          int64_t(low.at(y, x)) -
++          sony_arw6_floor_shift(int64_t(high.at(y, x)) + high.at(next_y, x) + 2, 2));
+     }
+   for (int x = 0; x < high.cols; x++)
+-    hi2.at(0, x) = high.at(0, x) + lo2.at(0, x);
++    hi2.at(0, x) = sony_arw6_clamp_i32(int64_t(high.at(0, x)) + lo2.at(0, x));
+   for (int y = 1; y < high.rows; y++)
+     for (int x = 0; x < high.cols; x++)
+-      hi2.at(y, x) =
+-          high.at(y, x) +
+-          sony_arw6_floor_shift(lo2.at(y - 1, x) + lo2.at(y, x), 1);
++      hi2.at(y, x) = sony_arw6_clamp_i32(
++          int64_t(high.at(y, x)) +
++          sony_arw6_floor_shift(int64_t(lo2.at(y - 1, x)) + lo2.at(y, x), 1));
+ 
+   SonyArw6Plane out(low.rows * 2, low.cols);
+   for (int y = 0; y < low.rows; y++)
+@@ -1317,14 +1324,14 @@
+       int32_t pred;
+       if (x + 1 < w)
+         pred = sony_arw6_floor_shift(
+-            selected.at(y, x + 1) + selected.at(prev_y, x) +
++            int64_t(selected.at(y, x + 1)) + selected.at(prev_y, x) +
+                 selected.at(y, x) + selected.at(prev_y, x + 1),
+             2);
+       else
+         pred = sony_arw6_floor_shift(
+-            (selected.at(prev_y, x) + selected.at(y, x)) * 2, 2);
+-      odd_green.at(y, x) =
+-          sony_arw6_floor_shift(int64_t(2) * ll.at(y, x) - pred, 1);
++            (int64_t(selected.at(prev_y, x)) + selected.at(y, x)) * 2, 2);
++      odd_green.at(y, x) = sony_arw6_clamp_i32(
++          sony_arw6_floor_shift(int64_t(2) * ll.at(y, x) - pred, 1));
+     }
+   }
+ 
+@@ -1332,19 +1339,19 @@
+   for (int y = 0; y < h; y++)
+   {
+     const int next_y = y + 1 < h ? y + 1 : y;
+-    even_green.at(y, 0) =
+-        selected.at(y, 0) +
+-        sony_arw6_floor_shift((odd_green.at(y, 0) + odd_green.at(next_y, 0)) *
++    even_green.at(y, 0) = sony_arw6_clamp_i32(
++        int64_t(selected.at(y, 0)) +
++        sony_arw6_floor_shift((int64_t(odd_green.at(y, 0)) + odd_green.at(next_y, 0)) *
+                                   int64_t(2),
+-                              2);
++                              2));
+     for (int x = 1; x < w; x++)
+-      even_green.at(y, x) =
+-          selected.at(y, x) +
+-          sony_arw6_floor_shift(odd_green.at(y, x - 1) +
++      even_green.at(y, x) = sony_arw6_clamp_i32(
++          int64_t(selected.at(y, x)) +
++          sony_arw6_floor_shift(int64_t(odd_green.at(y, x - 1)) +
+                                     odd_green.at(next_y, x - 1) +
+                                     odd_green.at(next_y, x) +
+                                     odd_green.at(y, x),
+-                                2);
++                                2));
+   }
+ 
+   SonyArw6Plane out(h, w * 2);
+@@ -1357,24 +1364,24 @@
+   return out;
+ }
+ 
+-static inline ushort sony_arw6_sample_from_signed(int32_t x)
+-{
+-  int code = x + SONY_ARW6_INTERNAL_BIAS;
++static inline ushort sony_arw6_sample_from_signed(int64_t x)
++{
++  int64_t code = x + SONY_ARW6_INTERNAL_BIAS;
+   if (code < 0)
+     code = 0;
+   if (code > 4095)
+     code = 4095;
+-  return sony_arw6_llvc3_lut_value(code);
+-}
+-
+-static inline int32_t sony_arw6_clamp_signed_code(int32_t x)
+-{
+-  int code = x + SONY_ARW6_INTERNAL_BIAS;
++  return sony_arw6_llvc3_lut_value(int(code));
++}
++
++static inline int32_t sony_arw6_clamp_signed_code(int64_t x)
++{
++  int64_t code = x + SONY_ARW6_INTERNAL_BIAS;
+   if (code < 0)
+     code = 0;
+   if (code > 4095)
+     code = 4095;
+-  return code - SONY_ARW6_INTERNAL_BIAS;
++  return int32_t(code - SONY_ARW6_INTERNAL_BIAS);
+ }
+ 
+ struct SonyArw6DecodedTile
+@@ -1605,13 +1612,13 @@
+             sony_arw6_clamp_signed_code(tile.full_green.at(y, x * 2 + 1));
+         const int32_t gavg = sony_arw6_floor_shift(int64_t(g0) + g1, 1);
+         row0[x * 2] = sony_arw6_sample_from_signed(
+-            gavg + 2 * tile.red_residual.at(y, x));
++            int64_t(gavg) + 2 * int64_t(tile.red_residual.at(y, x)));
+         row0[x * 2 + 1] =
+             sony_arw6_sample_from_signed(tile.full_green.at(y, x * 2 + 1));
+         row1[x * 2] =
+             sony_arw6_sample_from_signed(tile.full_green.at(y, x * 2));
+         row1[x * 2 + 1] = sony_arw6_sample_from_signed(
+-            gavg + 2 * tile.blue_residual.at(y, x));
++            int64_t(gavg) + 2 * int64_t(tile.blue_residual.at(y, x)));
+       }
+     }
+   }

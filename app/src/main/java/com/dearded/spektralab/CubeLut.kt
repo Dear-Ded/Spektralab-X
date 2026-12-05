@@ -51,17 +51,24 @@ class Lut3(val size: Int, val data: FloatArray) {
         return Lut3(side, out)
     }
 
-    /** This table as a .cube file (0..1 domain), so a HaldCLUT or a resampled table can go into a .spklook. */
+    /** [this] as .cube text (Adobe/Resolve 3D, 0..1 domain, six decimals), what a .spklook carries as lut.cube. */
     fun toCube(title: String = ""): ByteArray {
-        val sb = StringBuilder(size * size * size * 24 + 64)
+        val sb = StringBuilder(size * size * size * 27 + 80)
         if (title.isNotEmpty()) sb.append("TITLE \"").append(title.replace('"', '\'').take(120)).append("\"\n")
         sb.append("LUT_3D_SIZE ").append(size).append('\n')
-        for (i in 0 until size * size * size) {
-            for (k in 0 until 3) {
-                if (k > 0) sb.append(' ')
-                sb.append(String.format(java.util.Locale.ROOT, "%.6f", data[i * 3 + k]))
+        fun put(x: Float) {
+            val v = (clamp01(x) * 1_000_000f + 0.5f).toInt()
+            sb.append(v / 1_000_000).append('.')
+            var rem = v % 1_000_000
+            var div = 100_000
+            while (div > 0) {
+                sb.append(('0'.code + rem / div).toChar())
+                rem %= div
+                div /= 10
             }
-            sb.append('\n')
+        }
+        for (i in data.indices step 3) {
+            put(data[i]); sb.append(' '); put(data[i + 1]); sb.append(' '); put(data[i + 2]); sb.append('\n')
         }
         return sb.toString().toByteArray(Charsets.US_ASCII)
     }
@@ -297,8 +304,11 @@ object LutBake {
     )
     /** The table Layer 2 gets for [lut] made in [space] (SpkLut.SPACE_*), at most [Lut3.NATIVE_SIDE] a side. */
     fun forLayer2(lut: Lut3, space: String): Lut3 {
-        if (space == SpkLut.SPACE_PROPHOTO)
-            return if (lut.size > Lut3.NATIVE_SIDE) lut.resampled(Lut3.NATIVE_SIDE) else lut
+        if (space == SpkLut.SPACE_PROPHOTO) {
+            val sized = if (lut.size > Lut3.NATIVE_SIDE) lut.resampled(Lut3.NATIVE_SIDE) else lut
+            if (sized.data.all { it in 0f..1f }) return sized
+            return Lut3(sized.size, FloatArray(sized.data.size) { clamp01(sized.data[it]) })
+        }
         // The composed colour-space transform is nonlinear even for a 2^3
         // source. Sample it once on the final grid; do not first shrink a
         // larger source, or inherit a small source's coarse grid.
@@ -330,21 +340,3 @@ object LutBake {
 }
 
 private fun clamp01(x: Float) = max(0f, min(1f, if (x.isNaN()) 0f else x))
-
-/** [this] as .cube text (Adobe/Resolve 3D, 0..1 domain, six decimals), what a .spklook carries as lut.cube. */
-fun Lut3.toCube(title: String = ""): ByteArray {
-    val sb = StringBuilder(size * size * size * 27 + 80)
-    if (title.isNotEmpty()) sb.append("TITLE \"").append(title.replace('"', '\'').take(120)).append("\"\n")
-    sb.append("LUT_3D_SIZE ").append(size).append('\n')
-    fun put(x: Float) {
-        val v = (clamp01(x) * 1_000_000f + 0.5f).toInt()
-        sb.append(v / 1_000_000).append('.')
-        val frac = (v % 1_000_000).toString()
-        for (i in frac.length until 6) sb.append('0')
-        sb.append(frac)
-    }
-    for (i in data.indices step 3) {
-        put(data[i]); sb.append(' '); put(data[i + 1]); sb.append(' '); put(data[i + 2]); sb.append('\n')
-    }
-    return sb.toString().toByteArray(Charsets.US_ASCII)
-}

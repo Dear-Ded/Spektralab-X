@@ -75,14 +75,28 @@ data class Style(
     /** Application scope and optional physical recipe, co-created with GPT (OpenAI). */
     val scope: StyleScope = StyleScope.COMBINATION,
     val engineOptions: SpkEngine = SpkEngine(),
+    /** Effective finish scale (0..1) applied by [atStrength], so [PAD_HOMES] scales with strength. */
+    val strength: Double = 1.0,
 ) {
     /** Localize built-ins at display time; imported names and recipe fields stay verbatim. */
     val displayName: String get() = if (id in BUILTIN_IDS) tr(name) else name
     val displayInspiration: String get() = if (id in BUILTIN_IDS) tr(inspiredBy) else inspiredBy
 
+    private fun scaledPadHome(scale: Double = strength, finishLook: Look = look): Pair<Double, Double> {
+        fun clean(x: Double) = if (x == 0.0) 0.0 else x
+        val s = scale.coerceIn(0.0, 1.0)
+        val base = PAD_HOMES[id]
+        if (base != null) {
+            if (s >= 1.0) return base
+            if (s <= 0.0) return 0.0 to 0.0
+            return clean(Math.round(base.first * s).toDouble()) to clean(Math.round(base.second * s).toDouble())
+        }
+        return clean(finishLook.toneHome.coerceIn(-100.0, 100.0)) to clean(finishLook.colourHome.coerceIn(-100.0, 100.0))
+    }
+
     /** [edit] in this style; per-photo geometry, white balance and borders stay. */
     fun applyTo(edit: Edit, catalog: Catalog): Edit? {
-        val finish = (PAD_HOMES[id] ?: (0.0 to 0.0)).let { (tH, cH) ->
+        val finish = scaledPadHome().let { (tH, cH) ->
             look.copy(tone = tH, colour = cH, toneHome = tH, colourHome = cH, masks = edit.look.masks)
         }
         if (scope == StyleScope.FILTER) return edit.copy(look = finish)
@@ -114,7 +128,22 @@ data class Style(
      * This style with its finish at [k] of full strength (0..1), linearly from
      * neutral. Film, paper, print and effects stay as they are; at 1 it is this style.
      */
-    fun atStrength(k: Double): Style = if (k >= 1.0) this else copy(look = look.finishAt(k.coerceIn(0.0, 1.0)))
+    fun atStrength(k: Double): Style {
+        val s = k.coerceIn(0.0, 1.0)
+        if (s >= 1.0 && strength == 1.0) return this
+        val eff = (strength * s).coerceIn(0.0, 1.0)
+        fun clean(x: Double) = if (x == 0.0) 0.0 else x
+        val scaledLook = look.finishAt(s)
+        val (tH, cH) = if (id in PAD_HOMES) {
+            scaledPadHome(eff, scaledLook)
+        } else {
+            clean(look.toneHome * s) to clean(look.colourHome * s)
+        }
+        return copy(
+            look = scaledLook.copy(tone = tH, colour = cH, toneHome = tH, colourHome = cH),
+            strength = eff,
+        )
+    }
 
     /** This style as a .spklook (what a Fuji recipe builds on, and what export writes). */
     fun toSpkLook() = SpkLook(

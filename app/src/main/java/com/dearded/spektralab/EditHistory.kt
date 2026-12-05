@@ -36,6 +36,11 @@ class EditHistory(private val settleMs: Long = 700L, private val capacity: Int =
         redo.clear()
     }
 
+    /** Ends any active slider coalescing window so the next edit starts a fresh undo step. */
+    fun endGroup() {
+        lastAt = null
+    }
+
     internal fun attachAdoption(adoption: PendingAssistantAdoption) {
         undo.last().adoption = adoption
     }

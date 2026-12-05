@@ -40,9 +40,13 @@ else
   find "$dest" -mindepth 1 -maxdepth 1 ! -name build -exec rm -rf {} +
   tar -xzf "$tmp/src.tar.gz" --strip-components=1 -C "$dest"
   rm -rf "$tmp"
+  if [[ ! -f "$dest/engine/CMakeLists.txt" ]]; then
+    echo "extracted upstream archive does not contain engine/CMakeLists.txt" >&2
+    exit 1
+  fi
   for p in "$patch_dir"/*.patch; do
     [[ -f "$p" ]] || continue
-    patch -d "$dest" -p1 --forward --batch < "$p"
+    patch -d "$dest" -p1 --fuzz=0 --forward --batch < "$p"
     echo "applied $(basename "$p")" >&2
   done
   echo "$stamp" > "$dest/.spk-commit"

@@ -102,22 +102,27 @@ internal fun LightBox(on: Boolean, onToggle: () -> Unit, modifier: Modifier = Mo
                 },
             contentAlignment = Alignment.Center,
         ) { content() }
-        // the touch switch, in the bezel's corner
+        // the touch switch, in the bezel's corner (48 dp target around 40 dp button)
         Box(
-            Modifier.align(Alignment.BottomEnd).padding(10.dp).size(40.dp).clip(CircleShape)
-                .background(Brush.radialGradient(listOf(Color.White.copy(alpha = if (on) 0.5f else 0.14f), Color.White.copy(alpha = 0.06f))))
+            Modifier.align(Alignment.BottomEnd).padding(6.dp).size(48.dp).clip(CircleShape)
                 .clickable(role = Role.Switch) { Feedback.play(view, if (on) Cue.ToggleOff else Cue.ToggleOn); onToggle() }
                 .semantics { contentDescription = if (on) tr("关灯箱") else tr("开灯箱") },
             contentAlignment = Alignment.Center,
         ) {
-            Canvas(Modifier.size(20.dp)) {
-                val ink = if (on) Color(0xFF3A3935) else Color(0xFFB9B4AA)
-                val r = size.minDimension
-                drawCircle(ink, r * 0.17f, style = Stroke(1.8.dp.toPx()))
-                for (k in 0 until 8) {
-                    val a = k * Math.PI / 4
-                    drawLine(ink, center + Offset((cos(a) * r * 0.32f).toFloat(), (sin(a) * r * 0.32f).toFloat()),
-                        center + Offset((cos(a) * r * 0.44f).toFloat(), (sin(a) * r * 0.44f).toFloat()), 1.8.dp.toPx())
+            Box(
+                Modifier.size(40.dp).clip(CircleShape)
+                    .background(Brush.radialGradient(listOf(Color.White.copy(alpha = if (on) 0.5f else 0.14f), Color.White.copy(alpha = 0.06f)))),
+                contentAlignment = Alignment.Center,
+            ) {
+                Canvas(Modifier.size(20.dp)) {
+                    val ink = if (on) Color(0xFF3A3935) else Color(0xFFB9B4AA)
+                    val r = size.minDimension
+                    drawCircle(ink, r * 0.17f, style = Stroke(1.8.dp.toPx()))
+                    for (k in 0 until 8) {
+                        val a = k * Math.PI / 4
+                        drawLine(ink, center + Offset((cos(a) * r * 0.32f).toFloat(), (sin(a) * r * 0.32f).toFloat()),
+                            center + Offset((cos(a) * r * 0.44f).toFloat(), (sin(a) * r * 0.44f).toFloat()), 1.8.dp.toPx())
+                    }
                 }
             }
         }

@@ -90,7 +90,7 @@ Since alpha v0.3.03, a new style or film develops out of the old one as in the t
 **Crop and borders**
 - Rotate, flip, crop to ratio (3:2, 4:3, 1:1, 16:9, 65:24 and more).
 - 135, half-frame, XPan, 645, 6×6, 6×7 and 6×9 film edges with sprocket holes, edge print and frame numbers; instant-film cards, mats and data bars; 50 presets in total.
-- Data bars recognise 33 camera and phone brands from EXIF and can print the lens model; missing fields are left out. Logo sources: [docs/LOGOS.md](docs/LOGOS.md).
+- Data bars include 33 built-in camera, phone and film brand marks (24 matched automatically from EXIF, plus 4 co-branded presets) and can print the lens model; missing fields are left out. Logo sources: [docs/LOGOS.md](docs/LOGOS.md).
 - Date imprint with LCD, dot-matrix and other faces, in any corner.
 
 **Light table**

@@ -92,6 +92,12 @@ object NativeEngine {
     /** An isolated 384 px session on the open source, for a complete candidate edit and look. */
     external fun openPreviewV1(session: Long, paramsJson: String): Long
 
+    /**
+     * Header `[width, height]` followed by preview-size encoded ProPhoto RGB
+     * with the current Layer 2 look except Temperature/Tint at 0.
+     */
+    external fun whiteBalanceReferenceV1(session: Long): FloatArray?
+
     external fun sourceInfo(session: Long): String
     external fun setParams(session: Long, deltaJson: String): String?
     external fun getParams(session: Long): String?

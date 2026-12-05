@@ -255,9 +255,12 @@ std::string utf8_clean(const std::string& s) { return spk::android::sanitized_ut
 
 std::string str(JNIEnv* env, jstring s) {
     if (!s) return {};
-    const char* chars = env->GetStringUTFChars(s, nullptr);
-    std::string out(chars ? chars : "");
-    if (chars) env->ReleaseStringUTFChars(s, chars);
+    const jsize len = env->GetStringLength(s);
+    if (len <= 0) return {};
+    const jchar* chars = env->GetStringChars(s, nullptr);
+    if (!chars) { env->ExceptionClear(); return {}; }
+    std::string out = spk::android::utf16_to_utf8(reinterpret_cast<const uint16_t*>(chars), size_t(len));
+    env->ReleaseStringChars(s, chars);
     return out;
 }
 
@@ -386,11 +389,25 @@ jobject to_bitmap(JNIEnv* env, const spk_result& r, const spk::android::Layer2* 
     cancel.check();
     jclass bitmap_class = env->FindClass("android/graphics/Bitmap");
     jclass config_class = env->FindClass("android/graphics/Bitmap$Config");
-    if (!bitmap_class || !config_class) { fail("Bitmap classes not found"); return nullptr; }
+    if (env->ExceptionCheck() || !bitmap_class || !config_class) {
+        env->ExceptionClear();
+        fail("Bitmap classes not found");
+        return nullptr;
+    }
     jfieldID argb_field = env->GetStaticFieldID(config_class, "ARGB_8888", "Landroid/graphics/Bitmap$Config;");
-    jobject argb = env->GetStaticObjectField(config_class, argb_field);
     jmethodID create = env->GetStaticMethodID(bitmap_class, "createBitmap",
         "(IILandroid/graphics/Bitmap$Config;)Landroid/graphics/Bitmap;");
+    if (env->ExceptionCheck() || !argb_field || !create) {
+        env->ExceptionClear();
+        fail("Bitmap API not found");
+        return nullptr;
+    }
+    jobject argb = env->GetStaticObjectField(config_class, argb_field);
+    if (env->ExceptionCheck() || !argb) {
+        env->ExceptionClear();
+        fail("Bitmap.Config.ARGB_8888 unavailable");
+        return nullptr;
+    }
     jobject bitmap = env->CallStaticObjectMethod(bitmap_class, create, jint(r.width), jint(r.height), argb);
     if (env->ExceptionCheck() || !bitmap) {
         env->ExceptionClear();
@@ -552,9 +569,9 @@ void configure_raw_threads() {
             for (long v : khz) big += v * 10 >= top * 7;
         }
         if (big == 0) big = std::max(1u, all / 2);
-        setenv("SPEKTRALAB_RAW_THREADS", std::to_string(std::min(big, 8u)).c_str(), 1);
-        setenv("KMP_BLOCKTIME", "0", 0);
-        __android_log_print(ANDROID_LOG_INFO, kTag, "raw decode: %u OpenMP workers of %u cores", std::min(big, 8u), all);
+        const unsigned workers = std::min(big, 8u);
+        spk::io::set_raw_worker_override(workers);
+        __android_log_print(ANDROID_LOG_INFO, kTag, "raw decode: %u OpenMP workers of %u cores", workers, all);
     });
 #if defined(_OPENMP)
     kmp_set_blocktime(0);
@@ -562,6 +579,12 @@ void configure_raw_threads() {
 }
 
 }  // namespace
+
+extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM*, void*) {
+    // Set before OpenMP or worker threads exist so runtime never mutates environ.
+    setenv("KMP_BLOCKTIME", "0", 0);
+    return JNI_VERSION_1_6;
+}
 
 #define JNI_FN(ret, name) extern "C" JNIEXPORT ret JNICALL Java_com_dearded_spektralab_NativeEngine_##name
 
@@ -627,7 +650,10 @@ JNI_FN(jlong, create)(JNIEnv* env, jobject, jstring resources, jstring tmp_dir) 
         // The engine's residency snapshot uses tmpfile(); bionic falls back to
         // $TMPDIR when /data/local/tmp is not writable, which it never is here.
         const std::string tmp = str(env, tmp_dir);
-        if (!tmp.empty()) setenv("TMPDIR", tmp.c_str(), 1);
+        if (!tmp.empty()) {
+            static std::once_flag tmp_once;
+            std::call_once(tmp_once, [&tmp] { setenv("TMPDIR", tmp.c_str(), 1); });
+        }
         const std::string dir = str(env, resources);
         spk_engine* engine = spk_engine_create(dir.c_str(), nullptr);
         if (!engine) { fail(engine_error("engine")); return 0; }
@@ -1407,8 +1433,8 @@ JNI_FN(jlong, exportJpeg444)(JNIEnv* env, jobject, jlong handle, jstring path_j,
         if (icc_j) {
             const jsize count = env->GetArrayLength(icc_j);
             icc.resize(size_t(count));
-            env->GetByteArrayRegion(icc_j, 0, count, reinterpret_cast<jbyte*>(icc.data()));
-            if (env->ExceptionCheck()) return 0;
+            if (count > 0) env->GetByteArrayRegion(icc_j, 0, count, reinterpret_cast<jbyte*>(icc.data()));
+            if (env->ExceptionCheck()) { env->ExceptionClear(); fail("JPEG: cannot read ICC profile"); return 0; }
         }
         if (icc.empty()) { fail("JPEG: output profile unavailable"); return 0; }
         uint32_t width = 0, height = 0;
@@ -1707,6 +1733,58 @@ JNI_FN(jboolean, setLut)(JNIEnv* env, jobject, jlong handle, jfloatArray values_
     return JNI_FALSE;
 }
 
+// Immutable, bounded picker snapshot: [width, height], then six floats per
+// pixel (pre-WB working RGB, sRGB display RGB). Sampling never reads a graded
+// screen pixel, a paper border, or a cache changed after this call returns.
+JNI_FN(jfloatArray, whiteBalanceReferenceV1)(JNIEnv* env, jobject, jlong handle) {
+    auto* s = reinterpret_cast<Session*>(handle);
+    if (!s || !s->prophoto || (!s->last.rgba16 && s->last_float.empty()) ||
+        s->last_revision != s->render_revision || !s->last.width || !s->last.height) {
+        fail("white balance: current print is not ready"); return nullptr;
+    }
+    try {
+        spk::android::OutputTransform display;
+        std::string error;
+        if (!display.fetch(s->engine, "sRGB", false, error)) {
+            fail("white balance: " + error); return nullptr;
+        }
+        const uint32_t w = s->last.width, h = s->last.height;
+        const double scale = std::min(1.0, 512.0 / std::max(w, h));
+        const uint32_t tw = std::max(1u, uint32_t(std::lround(w * scale)));
+        const uint32_t th = std::max(1u, uint32_t(std::lround(h * scale)));
+        std::vector<float> values(2 + size_t(tw) * th * 6);
+        values[0] = float(tw); values[1] = float(th);
+        const auto* look = s->active_look();
+        const auto* development = s->development();
+        for (uint32_t y = 0; y < th; ++y) {
+            const uint32_t sy = std::min(h - 1, uint32_t((y + 0.5) * h / th));
+            for (uint32_t x = 0; x < tw; ++x) {
+                const uint32_t sx = std::min(w - 1, uint32_t((x + 0.5) * w / tw));
+                const size_t i = size_t(sy) * s->last.row_stride_px + sx;
+                float c[3];
+                for (int k = 0; k < 3; ++k)
+                    c[k] = s->last_float.empty() ? s->last.rgba16[4 * i + k] / 65535.0f : s->last_float[3 * i + k];
+                if (!s->last_float.empty() && development) development->apply_encoded_prophoto(c);
+                if (look) look->apply_colour_table(c[0], c[1], c[2]);
+                const size_t out = 2 + (size_t(y) * tw + x) * 6;
+                std::copy(c, c + 3, values.begin() + out);
+                display.apply(c);
+                std::copy(c, c + 3, values.begin() + out + 3);
+            }
+        }
+        auto out = env->NewFloatArray(jsize(values.size()));
+        if (env->ExceptionCheck() || !out) { env->ExceptionClear(); fail("white balance: cannot allocate array"); return nullptr; }
+        env->SetFloatArrayRegion(out, 0, jsize(values.size()), values.data());
+        if (env->ExceptionCheck()) { env->ExceptionClear(); fail("white balance: cannot write array"); return nullptr; }
+        return out;
+    } catch (const std::exception& e) {
+        fail(std::string("white balance: ") + e.what());
+    } catch (...) {
+        fail("white balance: unknown failure");
+    }
+    return nullptr;
+}
+
 // The last display render again, through the current look: what an
 // adjustment slider shows, in milliseconds, without the engine. Null when
 // there is nothing kept (lastError), and the caller renders instead.
@@ -1773,6 +1851,7 @@ JNI_FN(jboolean, writeJpeg444)(JNIEnv* env, jobject, jobject bitmap, jstring pat
         if (icc_j) {
             icc.resize(size_t(env->GetArrayLength(icc_j)));
             if (!icc.empty()) env->GetByteArrayRegion(icc_j, 0, jsize(icc.size()), reinterpret_cast<jbyte*>(icc.data()));
+            if (env->ExceptionCheck()) { env->ExceptionClear(); fail("JPEG 4:4:4: cannot read ICC profile"); return JNI_FALSE; }
         }
         const std::string path = str(env, path_j);
         PixelLock lock(env, bitmap);

@@ -1,0 +1,41 @@
+Subject: [PATCH] Backport Canon CR3 ColorData 66 and EOS R6 Mark III matrix
+
+From LibRaw a9a14b1970d188c25dade81f8326ff00a6e33649, as scoped in
+SpektraLab d978ba9b0f1764dbce27542802cdd709bc83271f. Keep the older
+ColorData layouts and LibRaw version. LibRaw LGPL-2.1/CDDL-1.0.
+
+diff --git a/src/metadata/canon.cpp b/src/metadata/canon.cpp
+--- a/src/metadata/canon.cpp
++++ b/src/metadata/canon.cpp
+@@ -1312,6 +1312,19 @@
+       imCanon.ColorDataVer = 11;
+       AsShot_Auto_MeasuredWB(0x0069);
+ 
++      // Subversion 66 reuses the 3778-word block with later level offsets.
++      if (len == 3778 && imCanon.ColorDataSubVer == 66)
++      {
++        fseek(ifp, save1 + ((0x006d+0x0001) << 1), SEEK_SET);
++        Canon_WBpresets(2, 2);
++        fseek(ifp, save1 + ((0x0069+0x00d7) << 1), SEEK_SET);
++        Canon_WBCTpresets(0);
++        offsetChannelBlackLevel2 = save1 + ((0x0069+0x0116) << 1);
++        offsetChannelBlackLevel  = save1 + ((0x0069+0x0227) << 1);
++        offsetWhiteLevels        = save1 + ((0x0069+0x022b) << 1);
++        break;
++      }
++
+       fseek(ifp, save1 + ((0x0069+0x0064) << 1), SEEK_SET);
+       Canon_WBpresets(2, 12);
+       fseek(ifp, save1 + ((0x0069+0x00c3) << 1), SEEK_SET);
+diff --git a/src/tables/colordata.cpp b/src/tables/colordata.cpp
+--- a/src/tables/colordata.cpp
++++ b/src/tables/colordata.cpp
+@@ -158,6 +158,8 @@
+ 	{ LIBRAW_CAMERAMAKER_Canon, "EOS R5", 0, 0,
+ 	  { 9766,-2953,-1254,-4276,12116,2433,-437,1336,5131 } }, // same CMs: "EOS R5", "EOS R5 C"
++	{ LIBRAW_CAMERAMAKER_Canon, "EOS R6 Mark III", 0, 0,
++	  { 8309, -1786, -1095, -4851, 12736, 2353, -956, 1911, 5534 } },
+ 	{ LIBRAW_CAMERAMAKER_Canon, "EOS R6 Mark II", 0, 0,
+ 	  { 9539, -2795, -1224, -4175, 11998, 2458, -465, 1755,6048 } },
+ 	{ LIBRAW_CAMERAMAKER_Canon, "EOS R6", 0, 0,
+ 	  { 8293,-1611,-1132,-4759,12711,2275,-1013,2415,5509 } },

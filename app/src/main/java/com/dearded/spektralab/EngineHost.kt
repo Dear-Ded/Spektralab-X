@@ -130,6 +130,9 @@ class EngineHost(private val app: Application) {
     @Volatile private var ready: Ready? = null
     // The stock pair of the first start, warmed up again by a recovered engine.
     private var stocks = "" to ""
+    // Configured once before the first engine handle is created; never mutated during
+    // recover() while an ExportThread session could be reading process environment.
+    private var pipelineCacheConfigured = false
 
     /** Application.onCreate: diagnostics of the last exit, then any jobs that process left. */
     fun startUp() {
@@ -210,7 +213,9 @@ class EngineHost(private val app: Application) {
     // the GPU name, driver version and pipelineCacheUUID in the file's header
     // and starts empty on any mismatch or a corrupt file; older versions'
     // files are deleted here.
-    private fun pipelineCache() {
+    private fun pipelineCacheOnce() {
+        if (pipelineCacheConfigured) return
+        pipelineCacheConfigured = true
         val name = "vk-pipelines-${BuildConfig.VERSION_CODE}.bin"
         app.cacheDir.listFiles { f -> f.name.startsWith("vk-pipelines-") && f.name != name }
             ?.forEach { it.delete() }
@@ -226,7 +231,7 @@ class EngineHost(private val app: Application) {
         val device = StorageProbe.annotate(app, NativeEngine.deviceInfo(), events)
         val catalog = Catalog.load(dir)
         val tmp = File(app.cacheDir, "engine-tmp").apply { mkdirs() }
-        pipelineCache()
+        pipelineCacheOnce()
         val handle = NativeEngine.create(dir.absolutePath, tmp.absolutePath)
         if (handle == 0L) {
             throw EngineException(

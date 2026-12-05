@@ -1,0 +1,25 @@
+Subject: [PATCH] Read the Canon EOS R50 V ColorData 65 levels
+
+Backport the layout correction from LibRaw #875 and
+2caab57e269cc7fce17c3189e4d4d7e3e5861875. In 0.22.2 the shared WB
+read also loads the subversion; keep it before dispatch. Leave the
+existing subversion 66 behavior intact. LibRaw LGPL-2.1/CDDL-1.0.
+
+diff --git a/src/metadata/canon.cpp b/src/metadata/canon.cpp
+--- a/src/metadata/canon.cpp
++++ b/src/metadata/canon.cpp
+@@ -1312,9 +1312,12 @@
+       imCanon.ColorDataVer = 11;
+       AsShot_Auto_MeasuredWB(0x0069);
+ 
+-      // Subversion 66 reuses the 3778-word block with later level offsets.
+-      if (len == 3778 && imCanon.ColorDataSubVer == 66)
++      // R50 V (65) and R6 Mark III (66) use the later level offsets.
++      if (len == 3778 &&
++          (imCanon.ColorDataSubVer == 65 || imCanon.ColorDataSubVer == 66))
+       {
++        if (imCanon.ColorDataSubVer == 65)
++          imCanon.ColorDataVer = 12;
+         fseek(ifp, save1 + ((0x006d+0x0001) << 1), SEEK_SET);
+         Canon_WBpresets(2, 2);
+         fseek(ifp, save1 + ((0x0069+0x00d7) << 1), SEEK_SET);

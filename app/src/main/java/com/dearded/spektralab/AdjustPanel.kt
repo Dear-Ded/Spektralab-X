@@ -85,13 +85,16 @@ internal fun AdjustPage(ui: UiState, vm: EditorViewModel, enabled: Boolean) {
             Knob("shadows", tr("阴影"), l.shadows, -100.0, 100.0, 0.0, "%+.0f", zone = Zones.shadows) { set(l.copy(shadows = it)) },
             Knob("black", tr("黑场"), l.blackPoint, 0.0, 50.0, 0.0, "%.0f", short = ::plain0, zone = Zones.blacks) { set(l.copy(blackPoint = it)) },
             Knob("white", tr("白场"), l.whitePoint, 0.0, 50.0, 0.0, "%.0f", short = ::plain0, zone = Zones.whites) { set(l.copy(whitePoint = it)) },
-        ), enabled, ui.image)
-        1 -> KnobRow("colour", listOf(
-            Knob("temperature", tr("色温"), l.temperature, -100.0, 100.0, 0.0, "%+.0f", tint = DialTints.coolWarm) { set(l.copy(temperature = it)) },
-            Knob("tint", tr("色调"), l.tint, -100.0, 100.0, 0.0, "%+.0f", tint = DialTints.greenMagenta) { set(l.copy(tint = it)) },
-            Knob("saturation", tr("饱和度"), l.saturation, -100.0, 100.0, 0.0, "%+.0f", divider = true) { set(l.copy(saturation = it)) },
-            Knob("vibrance", tr("自然饱和度"), l.vibrance, -100.0, 100.0, 0.0, "%+.0f") { set(l.copy(vibrance = it)) },
-        ), enabled, ui.image)
+        ), enabled, ui.image, imageVersion = ui.imageVersion, onDrag = vm::setInteracting)
+        1 -> {
+            WhiteBalancePickerButton(ui, vm, enabled)
+            KnobRow("colour", listOf(
+                Knob("temperature", tr("色温"), l.temperature, -100.0, 100.0, 0.0, "%+.0f", tint = DialTints.coolWarm) { set(l.copy(temperature = it)) },
+                Knob("tint", tr("色调"), l.tint, -100.0, 100.0, 0.0, "%+.0f", tint = DialTints.greenMagenta) { set(l.copy(tint = it)) },
+                Knob("saturation", tr("饱和度"), l.saturation, -100.0, 100.0, 0.0, "%+.0f", divider = true) { set(l.copy(saturation = it)) },
+                Knob("vibrance", tr("自然饱和度"), l.vibrance, -100.0, 100.0, 0.0, "%+.0f") { set(l.copy(vibrance = it)) },
+            ), enabled, ui.image, imageVersion = ui.imageVersion, onDrag = vm::setInteracting)
+        }
         2 -> {
             // Two tools that never share the screen: one colour at a time, or one tonal zone.
             var tool by remember { mutableIntStateOf(0) }
@@ -145,7 +148,7 @@ internal fun AdjustPage(ui: UiState, vm: EditorViewModel, enabled: Boolean) {
                     Knob("sat", tr("饱和度"), b.sat, -100.0, 100.0, 0.0, "%+.0f", tint = { t -> androidx.compose.ui.graphics.lerp(Color(0xFF807E79), c, t) }) { set(l.withBand(band, b.copy(sat = it))) },
                     Knob("lum", tr("明亮度"), b.lum, -100.0, 100.0, 0.0, "%+.0f", tint = { t ->
                         if (t < 0.5f) androidx.compose.ui.graphics.lerp(Color(0xFF22201D), c, t * 2) else androidx.compose.ui.graphics.lerp(c, Color(0xFFE8E4DA), (t - 0.5f) * 2) }) { set(l.withBand(band, b.copy(lum = it))) },
-                ), enabled, ui.image)
+                ), enabled, ui.image, imageVersion = ui.imageVersion, onDrag = vm::setInteracting)
             } else {
                 var zone by remember { mutableIntStateOf(0) }
                 Segmented(listOf(tr("全局"), tr("阴影"), tr("中间调"), tr("高光")), zone, enabled) { zone = it }
@@ -154,19 +157,19 @@ internal fun AdjustPage(ui: UiState, vm: EditorViewModel, enabled: Boolean) {
                     1 -> l.copy(shadowZone = next); 2 -> l.copy(midZone = next); 3 -> l.copy(highlightZone = next)
                     else -> l.copy(master = next)
                 })
-                LabeledSlider(tr("色相"), z.hue, 0.0, 360.0, 0.0, enabled, "%.0f°") { setZone(z.copy(hue = it)) }
-                Adj(tr("强度"), z.sat, 0.0, 100.0, enabled) { setZone(z.copy(sat = it)) }
-                Adj(tr("明亮度"), z.lum, -100.0, 100.0, enabled) { setZone(z.copy(lum = it)) }
+                LabeledSlider(tr("色相"), z.hue, 0.0, 360.0, 0.0, enabled, "%.0f°", onDrag = vm::setInteracting) { setZone(z.copy(hue = it)) }
+                Adj(tr("强度"), z.sat, 0.0, 100.0, enabled, onDrag = vm::setInteracting) { setZone(z.copy(sat = it)) }
+                Adj(tr("明亮度"), z.lum, -100.0, 100.0, enabled, onDrag = vm::setInteracting) { setZone(z.copy(lum = it)) }
             }
         }
-        3 -> CurveEditor(l.curves, ui.image, enabled, onDrag = vm::setInteracting) { set(l.copy(curves = it)) }
+        3 -> CurveEditor(l.curves, ui.image, enabled, imageVersion = ui.imageVersion, onDrag = vm::setInteracting) { set(l.copy(curves = it)) }
         4 -> PalettePad(l, enabled, onDrag = vm::setInteracting) { set(it) }
         else -> {
-            Adj(tr("褪色"), l.fade, 0.0, 100.0, enabled) { set(l.copy(fade = it)) }
-            Adj(tr("暗角"), l.vignette, -100.0, 100.0, enabled) { set(l.copy(vignette = it)) }
+            Adj(tr("褪色"), l.fade, 0.0, 100.0, enabled, onDrag = vm::setInteracting) { set(l.copy(fade = it)) }
+            Adj(tr("暗角"), l.vignette, -100.0, 100.0, enabled, onDrag = vm::setInteracting) { set(l.copy(vignette = it)) }
             // The range only does something once there is a vignette, so it is only there then.
             Expandable(l.vignette != 0.0) {
-                LabeledSlider(tr("暗角范围"), l.vignetteMid, 0.0, 100.0, 50.0, enabled, "%.0f") { set(l.copy(vignetteMid = it)) }
+                LabeledSlider(tr("暗角范围"), l.vignetteMid, 0.0, 100.0, 50.0, enabled, "%.0f", onDrag = vm::setInteracting) { set(l.copy(vignetteMid = it)) }
             }
         }
     }
@@ -215,8 +218,9 @@ private fun Group(title: String) {
 
 @Composable
 private fun Adj(label: String, value: Double, min: Double, max: Double, enabled: Boolean,
-                tint: ((Float) -> androidx.compose.ui.graphics.Color)? = null, onChange: (Double) -> Unit) {
-    LabeledSlider(label, value, min, max, 0.0, enabled, "%+.0f", tint = tint, onChange = onChange)
+                tint: ((Float) -> androidx.compose.ui.graphics.Color)? = null,
+                onDrag: (Boolean) -> Unit = {}, onChange: (Double) -> Unit) {
+    LabeledSlider(label, value, min, max, 0.0, enabled, "%+.0f", onDrag = onDrag, tint = tint, onChange = onChange)
 }
 
 /** A column of controls for a page; keeps AnimatedContent's pages the same shape. */

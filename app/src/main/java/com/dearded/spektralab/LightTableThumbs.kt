@@ -51,6 +51,15 @@ object Thumbnails {
 
     fun clear() = cache.evictAll()
 
+    fun trimMemory(level: Int) {
+        when {
+            level >= android.content.ComponentCallbacks2.TRIM_MEMORY_BACKGROUND ||
+                level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL -> cache.evictAll()
+            level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
+                level == android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN -> cache.trimToSize(cache.size() / 2)
+        }
+    }
+
     suspend fun load(context: Context, frame: Frame, px: Int): Bitmap? {
         val b = bucket(px)
         val k = key(frame.uri, b)
@@ -93,7 +102,9 @@ object Thumbnails {
     private fun rotate(b: Bitmap, degrees: Int): Bitmap {
         if (degrees % 360 == 0) return b
         val m = android.graphics.Matrix().apply { postRotate(degrees.toFloat()) }
-        return Bitmap.createBitmap(b, 0, 0, b.width, b.height, m, true)
+        val out = Bitmap.createBitmap(b, 0, 0, b.width, b.height, m, true)
+        if (out !== b && !b.isRecycled) b.recycle()
+        return out
     }
 
     // The long edge at most twice the request: enough for a centre crop, no more.
@@ -101,7 +112,9 @@ object Thumbnails {
         val long = max(b.width, b.height)
         if (long <= px * 2) return b
         val s = px * 2f / long
-        return Bitmap.createScaledBitmap(b, max(1, (b.width * s).toInt()), max(1, (b.height * s).toInt()), true)
+        val out = Bitmap.createScaledBitmap(b, max(1, (b.width * s).toInt()), max(1, (b.height * s).toInt()), true)
+        if (out !== b && !b.isRecycled) b.recycle()
+        return out
     }
 }
 

@@ -15,8 +15,10 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -183,16 +185,20 @@ internal fun CameraDial(
 
     Column(Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
         // The name on the left, the value over the index, ↺ on the right once moved.
-        Box(Modifier.fillMaxWidth().height(32.dp)) {
+        Box(Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
             if (showName) Text(label, style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Normal),
                 color = if (enabled) Palette.OnSurfaceSoft else Palette.OnSurfaceSoft.copy(alpha = 0.5f),
                 modifier = Modifier.align(Alignment.CenterStart).padding(start = 2.dp))
-            Text(text(current), style = Readout.copy(fontSize = 19.sp, fontFamily = UiSans, fontWeight = FontWeight.Medium),
-                color = Palette.OnSurface,
-                modifier = Modifier.align(Alignment.Center).clip(Corners.s)
+            Box(
+                Modifier.align(Alignment.Center).sizeIn(minWidth = 48.dp, minHeight = 48.dp).clip(Corners.s)
                     .then(if (onTypeValue != null && enabled) Modifier.clickable(role = Role.Button) { onTypeValue() }
                         .semantics { contentDescription = tr("输入{0}", label) } else Modifier)
-                    .padding(horizontal = 8.dp, vertical = 2.dp))
+                    .padding(horizontal = 8.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(text(current), style = Readout.copy(fontSize = 19.sp, fontFamily = UiSans, fontWeight = FontWeight.Medium),
+                    color = Palette.OnSurface)
+            }
             if (changed && enabled) Box(
                 Modifier.align(Alignment.CenterEnd).size(48.dp).clip(CircleShape)
                     .clickable(role = Role.Button) { reset() }

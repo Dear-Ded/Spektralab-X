@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#0F0F0E">
 <title>Spektralab-X · 界面预览</title>
 <!--
@@ -798,8 +798,8 @@ class Aurora{
   }
   start(){if(!this.gl||this.running)return;this.running=true;requestAnimationFrame(this.loop)}
   stop(){this.running=false}
-  loop(t){if(!this.running)return;if(t-this.last>=33){this.last=t;this.draw()}requestAnimationFrame(this.loop)} // 30 fps, as AURORA_FRAME_MS
-  draw(){const gl=this.gl;if(!gl)return;const r=this.c.getBoundingClientRect();if(!r.width)return;
+  loop(t){if(!this.running)return;if(!document.hidden&&t-this.last>=33){this.last=t;this.draw()}requestAnimationFrame(this.loop)} // 30 fps, as AURORA_FRAME_MS
+  draw(){const gl=this.gl;if(!gl)return;const r=this.c.getBoundingClientRect();if(!r.width||getComputedStyle(this.c).opacity==='0')return;
     const w=Math.max(1,Math.round(r.width*this.scale)),h=Math.max(1,Math.round(r.height*this.scale));if(this.c.width!==w||this.c.height!==h){this.c.width=w;this.c.height=h;gl.viewport(0,0,w,h)}
     gl.uniform2f(this.u.size,w,h);gl.uniform1f(this.u.time,auroraSeconds());gl.uniform1f(this.u.st,clamp(this.strength*.55,0,1));gl.uniform1f(this.u.reach,this.reach);gl.uniform1f(this.u.amp,.35);
     gl.uniform3f(this.u.ground,...this.ground.map(v=>v/255));gl.drawArrays(gl.TRIANGLE_STRIP,0,4)}

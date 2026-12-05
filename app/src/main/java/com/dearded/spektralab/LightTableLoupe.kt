@@ -125,6 +125,7 @@ fun LightTableLoupe(table: LightTableViewModel, loupe: Loupe, onEdit: (Frame) ->
                 modifier = Modifier.fillMaxSize(),
             ) { page ->
                 LoupePage(
+                    store = table.store,
                     frame = frames[page], px = px, shared = page == pager.currentPage,
                     onTap = { if (canHide) chrome = !chrome },
                     onPick = { mark(frames[page], 1) },
@@ -196,8 +197,14 @@ fun LightTableLoupe(table: LightTableViewModel, loupe: Loupe, onEdit: (Frame) ->
 
 /** One frame, fitted, following a vertical drag until it passes the pick / reject threshold. */
 @Composable
-private fun LoupePage(frame: Frame, px: Int, shared: Boolean, onTap: () -> Unit, onPick: () -> Unit, onReject: () -> Unit) {
-    val thumb by rememberThumbnail(frame, px)
+private fun LoupePage(
+    store: FrameStore, frame: Frame, px: Int, shared: Boolean,
+    onTap: () -> Unit, onPick: () -> Unit, onReject: () -> Unit,
+) {
+    val plain by rememberThumbnail(frame, px)
+    val edit by rememberSidecarEdit(store, frame)
+    val developed by rememberFilmThumb(frame, edit, px) { 0 }
+    val thumb = developed ?: plain
     val scope = rememberCoroutineScope()
     val offset = remember { Animatable(0f) }
     val threshold = with(LocalDensity.current) { 96.dp.toPx() }

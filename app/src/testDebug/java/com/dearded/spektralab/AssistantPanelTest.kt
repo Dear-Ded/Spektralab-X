@@ -240,6 +240,23 @@ class AssistantPanelTest {
         assertEquals("test", fake.calls.last())
     }
 
+    @Test fun blankServiceAddressIsAllowedAndSwitchingProvidersClearsUntouchedCustomUrl() {
+        val fake = AssistantFake(AssistantFake.configured)
+        fake.settings.value = fake.settings.value.copy(
+            services = listOf(
+                AssistantService("Anthropic", listOf("claude-sonnet-5-5", "claude-haiku-5-5")),
+                AssistantService("OpenAI", listOf("gpt-5")),
+            ),
+            service = "Anthropic",
+            address = "https://custom.anthropic.example",
+            model = "claude-sonnet-5-5",
+        )
+        compose.setContent { SpektraTheme { AssistantSettingsSheet(fake) {} } }
+        compose.onNodeWithText("OpenAI").performClick()
+        compose.onNodeWithText("保存").assertIsEnabled().performClick()
+        assertEquals("save:OpenAI||gpt-5|nokey", fake.calls.last())
+    }
+
     @Test fun theScopeIsAskedInPlaceForItsOwnRequest() {
         val fake = AssistantFake(AssistantFake.scope)
         panel(fake)

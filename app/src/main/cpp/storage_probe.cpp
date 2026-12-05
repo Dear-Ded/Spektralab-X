@@ -140,7 +140,7 @@ public:
 
     bool close_device() {
         if (!device_) return true;
-        if (pending_) {
+        if (pending_ && f_.vkDeviceWaitIdle) {
             // A fence timeout (or another wait error) leaves submitted work
             // alive. Keep every referenced object until completion or actual
             // device loss. This cleanup can outlast the diagnostic deadline.
@@ -150,13 +150,13 @@ public:
             pending_ = false;
         }
         release(big_); release(res_); release(host_);
-        if (fence_) f_.vkDestroyFence(device_, fence_, nullptr);
-        if (pool_) f_.vkDestroyCommandPool(device_, pool_, nullptr);
-        if (descriptors_) f_.vkDestroyDescriptorPool(device_, descriptors_, nullptr);
-        if (pipeline_) f_.vkDestroyPipeline(device_, pipeline_, nullptr);
-        if (layout_) f_.vkDestroyPipelineLayout(device_, layout_, nullptr);
-        if (set_layout_) f_.vkDestroyDescriptorSetLayout(device_, set_layout_, nullptr);
-        f_.vkDestroyDevice(device_, nullptr);
+        if (fence_ && f_.vkDestroyFence) f_.vkDestroyFence(device_, fence_, nullptr);
+        if (pool_ && f_.vkDestroyCommandPool) f_.vkDestroyCommandPool(device_, pool_, nullptr);
+        if (descriptors_ && f_.vkDestroyDescriptorPool) f_.vkDestroyDescriptorPool(device_, descriptors_, nullptr);
+        if (pipeline_ && f_.vkDestroyPipeline) f_.vkDestroyPipeline(device_, pipeline_, nullptr);
+        if (layout_ && f_.vkDestroyPipelineLayout) f_.vkDestroyPipelineLayout(device_, layout_, nullptr);
+        if (set_layout_ && f_.vkDestroyDescriptorSetLayout) f_.vkDestroyDescriptorSetLayout(device_, set_layout_, nullptr);
+        if (f_.vkDestroyDevice) f_.vkDestroyDevice(device_, nullptr);
         device_ = VK_NULL_HANDLE; fence_ = VK_NULL_HANDLE; pool_ = VK_NULL_HANDLE; descriptors_ = VK_NULL_HANDLE;
         pipeline_ = VK_NULL_HANDLE; layout_ = VK_NULL_HANDLE; set_layout_ = VK_NULL_HANDLE; command_ = VK_NULL_HANDLE;
         return true;
@@ -204,9 +204,9 @@ private:
 
     void release(Buffer& b) {
         if (!device_) return;
-        if (b.mapped) f_.vkUnmapMemory(device_, b.memory);
-        if (b.buffer) f_.vkDestroyBuffer(device_, b.buffer, nullptr);
-        if (b.memory) f_.vkFreeMemory(device_, b.memory, nullptr);
+        if (b.mapped && f_.vkUnmapMemory) f_.vkUnmapMemory(device_, b.memory);
+        if (b.buffer && f_.vkDestroyBuffer) f_.vkDestroyBuffer(device_, b.buffer, nullptr);
+        if (b.memory && f_.vkFreeMemory) f_.vkFreeMemory(device_, b.memory, nullptr);
         b = Buffer{};
     }
 

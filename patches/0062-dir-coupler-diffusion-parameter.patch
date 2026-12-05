@@ -1,0 +1,19 @@
+diff --git a/engine/src/core/params.cpp b/engine/src/core/params.cpp
+--- a/engine/src/core/params.cpp
++++ b/engine/src/core/params.cpp
+@@ -57,6 +57,7 @@
+     {"grain_sublayers_active",   "film_render.grain.sublayers_active",    B, SHOOT, false, 0, 0, false},
+     {"dir_couplers_active",      "film_render.dir_couplers.active",       B, SHOOT, false, 0, 0, false},
+     {"dir_couplers_amount",      "film_render.dir_couplers.amount",       F, SHOOT, true, 0.0, 4.0, false},
++    {"dir_couplers_diffusion_um", "film_render.dir_couplers.diffusion_size_um", F, SHOOT, true, 0.0, 200.0, false},
+     {"density_curve_gamma",      "film_render.density_curve_gamma",       F, SHOOT, true, 0.2, 4.0, false},
+     {"input_color_space",        "io.input_color_space",                  S, SHOOT, false, 0, 0, false},
+     {"input_cctf_decoding",      "io.input_cctf_decoding",                B, SHOOT, false, 0, 0, false},
+@@ -249,6 +250,7 @@
+     if (path == "film_render.halation.boost_ev") return &p.film_render.halation.boost_ev;
+     if (path == "film_render.halation.headroom_ev") return &p.film_render.halation.headroom_ev;
+     if (path == "film_render.dir_couplers.amount") return &p.film_render.dir_couplers.amount;
++    if (path == "film_render.dir_couplers.diffusion_size_um") return &p.film_render.dir_couplers.diffusion_size_um;
+     if (path == "film_render.density_curve_gamma") return &p.film_render.density_curve_gamma;
+     if (path == "io.geometry.crop_x") return &p.io.geometry.crop_x;
+     if (path == "io.geometry.crop_y") return &p.io.geometry.crop_y;

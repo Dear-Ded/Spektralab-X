@@ -27,32 +27,50 @@ class Histogram private constructor(val r: IntArray, val g: IntArray, val b: Int
 
         fun of(bitmap: Bitmap): Histogram? {
             if (bitmap.isRecycled || bitmap.width == 0 || bitmap.height == 0) return null
-            val w = bitmap.width
-            val h = bitmap.height
-            // About 250k samples whatever the size.
-            val step = max(1, sqrt(w.toDouble() * h / 250_000.0).toInt())
-            val r = IntArray(BINS); val g = IntArray(BINS); val b = IntArray(BINS); val y = IntArray(BINS)
-            val row = IntArray(w)
-            var low = 0; var high = 0; var n = 0
-            var yy = 0
-            while (yy < h) {
-                bitmap.getPixels(row, 0, w, 0, yy, w, 1)
-                var x = 0
-                while (x < w) {
-                    val p = row[x]
-                    val pr = (p shr 16) and 0xFF; val pg = (p shr 8) and 0xFF; val pb = p and 0xFF
-                    r[pr shr 2]++; g[pg shr 2]++; b[pb shr 2]++
-                    // Rec.709 weights on the encoded values: a display histogram, not a measurement.
-                    y[((pr * 54 + pg * 183 + pb * 19) shr 8).coerceIn(0, 255) shr 2]++
-                    if (pr == 0 || pg == 0 || pb == 0) low++
-                    if (pr == 255 || pg == 255 || pb == 255) high++
-                    n++
-                    x += step
-                }
-                yy += step
+            val soft = try {
+                if (bitmap.config == Bitmap.Config.HARDWARE) {
+                    bitmap.copy(Bitmap.Config.ARGB_8888, false) ?: return null
+                } else bitmap
+            } catch (_: Throwable) {
+                return null
             }
-            return Histogram(r, g, b, y).also {
-                if (n > 0) { it.clippedLow = low.toFloat() / n; it.clippedHigh = high.toFloat() / n }
+            return try {
+                val w = soft.width
+                val h = soft.height
+                if (soft.isRecycled || w <= 0 || h <= 0) return null
+                // About 250k samples whatever the size.
+                val step = max(1, sqrt(w.toDouble() * h / 250_000.0).toInt())
+                val r = IntArray(BINS); val g = IntArray(BINS); val b = IntArray(BINS); val y = IntArray(BINS)
+                val row = IntArray(w)
+                var low = 0; var high = 0; var n = 0
+                var yy = 0
+                while (yy < h) {
+                    if (soft.isRecycled) return null
+                    soft.getPixels(row, 0, w, 0, yy, w, 1)
+                    var x = 0
+                    while (x < w) {
+                        val p = row[x]
+                        val pr = (p shr 16) and 0xFF; val pg = (p shr 8) and 0xFF; val pb = p and 0xFF
+                        r[pr shr 2]++; g[pg shr 2]++; b[pb shr 2]++
+                        // Rec.709 weights on the encoded values: a display histogram, not a measurement.
+                        y[((pr * 54 + pg * 183 + pb * 19) shr 8).coerceIn(0, 255) shr 2]++
+                        if (pr == 0 || pg == 0 || pb == 0) low++
+                        if (pr == 255 || pg == 255 || pb == 255) high++
+                        n++
+                        x += step
+                    }
+                    yy += step
+                }
+                if (soft.isRecycled) null
+                else Histogram(r, g, b, y).also {
+                    if (n > 0) { it.clippedLow = low.toFloat() / n; it.clippedHigh = high.toFloat() / n }
+                }
+            } catch (_: IllegalStateException) {
+                null
+            } catch (_: IllegalArgumentException) {
+                null
+            } finally {
+                if (soft !== bitmap && !soft.isRecycled) soft.recycle()
             }
         }
     }

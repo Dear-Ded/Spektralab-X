@@ -45,12 +45,17 @@ void rows(uint32_t h, uint64_t px, F&& body) {
 }
 
 inline float lerp_lut(const std::vector<float>& t, int n, float v) {
+    if (!(v >= 0.0f)) return t[0];
+    if (v >= 1.0f) return t[n];
     const float p = v * n;
     const int i = std::min(n - 1, int(p));
     return t[i] + (t[i + 1] - t[i]) * (p - i);
 }
 
-inline float saturate(float x) { return std::min(1.0f, std::max(0.0f, x)); }
+inline float saturate(float x) {
+    if (!(x >= 0.0f)) return 0.0f;
+    return x > 1.0f ? 1.0f : x;
+}
 
 }  // namespace
 
@@ -122,14 +127,16 @@ bool OutputTransform::fetch(spk_engine* engine, const std::string& target, bool 
 // Tables for the display, where the result is 8 bits; the exact curves for a
 // file, and for anything outside 0..1.
 float OutputTransform::decode(float v) const {
-    if (adobe_export_ || cam16_ || exact_ || v < 0.0f || v > 1.0f) return upstream::cctf_decode_mode(v, src_mode_);
+    if (!std::isfinite(v)) return 0.0f;
+    if (adobe_export_ || cam16_ || exact_ || !(v >= 0.0f && v <= 1.0f)) return upstream::cctf_decode_mode(v, src_mode_);
     return lerp_lut(decode_lut_, kDecodeN, v);
 }
 
 float OutputTransform::encode(float v) const {
+    if (!std::isfinite(v)) return 0.0f;
     // Clip before fractional-power encoding, and use the exact curve for files.
     if (adobe_export_) return upstream::cctf_encode_mode(saturate(v), dst_mode_);
-    if (cam16_ || exact_ || v < 0.0f || v > 1.0f) return upstream::cctf_encode_mode(v, dst_mode_);
+    if (cam16_ || exact_ || !(v >= 0.0f && v <= 1.0f)) return upstream::cctf_encode_mode(v, dst_mode_);
     return lerp_lut(encode_lut_, kEncodeN, v);
 }
 

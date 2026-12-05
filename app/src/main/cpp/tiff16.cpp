@@ -3,6 +3,7 @@
 #include <zlib.h>
 
 #include <algorithm>
+#include <cerrno>
 #include <cstdio>
 #include <limits>
 #include <thread>
@@ -19,6 +20,22 @@ void put16(std::vector<uint8_t>& out, uint16_t v) {
 }
 void put32(std::vector<uint8_t>& out, uint32_t v) {
     for (int i = 0; i < 4; ++i) out.push_back(uint8_t(v >> (8 * i)));
+}
+
+bool fwrite_all(std::FILE* file, const void* data, size_t bytes) {
+    const auto* p = static_cast<const uint8_t*>(data);
+    size_t rem = bytes;
+    while (rem > 0) {
+        errno = 0;
+        const size_t n = std::fwrite(p, 1, rem, file);
+        p += n;
+        rem -= n;
+        if (rem > 0) {
+            if (errno == EINTR) { std::clearerr(file); continue; }
+            return false;
+        }
+    }
+    return true;
 }
 
 // ~1 MB of pixels per strip at 6000 px: small enough to compress in parallel
@@ -71,7 +88,7 @@ bool write_tiff16(std::FILE* file, uint32_t width, uint32_t height,
     std::vector<uint32_t> offsets(strips), counts(strips);
 
     const uint8_t header[8] = {'I', 'I', 42, 0, 0, 0, 0, 0};   // directory offset patched below
-    if (std::fwrite(header, 1, sizeof header, file) != sizeof header) { error = "write failed"; return false; }
+    if (!fwrite_all(file, header, sizeof header)) { error = "write failed"; return false; }
     uint64_t pos = sizeof header;
 
     // A batch of strips compressed at once, one per thread, written in order.
@@ -104,14 +121,18 @@ bool write_tiff16(std::FILE* file, uint32_t width, uint32_t height,
             if (pos + packed[k].size() > kMaxOffset) { error = "image exceeds the classic TIFF 4 GiB limit"; return false; }
             offsets[first + k] = uint32_t(pos);
             counts[first + k] = uint32_t(packed[k].size());
-            if (std::fwrite(packed[k].data(), 1, packed[k].size(), file) != packed[k].size()) {
+            if (!fwrite_all(file, packed[k].data(), packed[k].size())) {
                 error = "write failed"; return false;
             }
             pos += packed[k].size();
         }
     }
-    if (pos & 1) {   // the directory starts on a word boundary
-        if (std::fputc(0, file) == EOF) { error = "write failed"; return false; }
+    // Align IFD to 4 bytes: after 2-byte count + 12*entries + 4-byte next_ifd
+    // + 6-byte BitsPerSample (total 12*entries + 12 = 4-byte aligned!), every
+    // RATIONAL, LONG strip table, and ICC profile begins on a 4-byte boundary.
+    while (pos & 3) {
+        const uint8_t zero = 0;
+        if (!fwrite_all(file, &zero, 1)) { error = "write failed"; return false; }
         ++pos;
     }
 
@@ -122,10 +143,8 @@ bool write_tiff16(std::FILE* file, uint32_t width, uint32_t height,
     const uint64_t bps_offset = cursor; cursor += 6;
     const uint64_t xres_offset = cursor; cursor += 8;
     const uint64_t yres_offset = cursor; cursor += 8;
-    // Always written, even for one strip (whose values are then inline), so
-    // the offsets after them do not depend on the strip count.
-    const uint64_t offsets_at = cursor; cursor += 4ull * strips;
-    const uint64_t counts_at = cursor; cursor += 4ull * strips;
+    const uint64_t offsets_at = cursor; if (strips > 1) cursor += 4ull * strips;
+    const uint64_t counts_at = cursor; if (strips > 1) cursor += 4ull * strips;
     const uint64_t icc_offset = cursor; cursor += icc.size();
     if (cursor > kMaxOffset) { error = "image exceeds the classic TIFF 4 GiB limit"; return false; }
 
@@ -160,15 +179,17 @@ bool write_tiff16(std::FILE* file, uint32_t width, uint32_t height,
     for (int i = 0; i < 3; ++i) put16(tail, 16);
     put32(tail, 300); put32(tail, 1);
     put32(tail, 300); put32(tail, 1);
-    for (uint32_t v : offsets) put32(tail, v);
-    for (uint32_t v : counts) put32(tail, v);
+    if (strips > 1) {
+        for (uint32_t v : offsets) put32(tail, v);
+        for (uint32_t v : counts) put32(tail, v);
+    }
     tail.insert(tail.end(), icc.begin(), icc.end());
-    if (std::fwrite(tail.data(), 1, tail.size(), file) != tail.size()) { error = "write failed"; return false; }
+    if (!fwrite_all(file, tail.data(), tail.size())) { error = "write failed"; return false; }
 
     std::vector<uint8_t> pointer;
     put32(pointer, uint32_t(ifd_offset));
     if (std::fseek(file, 4, SEEK_SET) != 0) { error = "cannot seek in the TIFF"; return false; }
-    if (std::fwrite(pointer.data(), 1, pointer.size(), file) != pointer.size()) { error = "write failed"; return false; }
+    if (!fwrite_all(file, pointer.data(), pointer.size())) { error = "write failed"; return false; }
     if (std::fflush(file) != 0) { error = "write failed"; return false; }
     return true;
 }

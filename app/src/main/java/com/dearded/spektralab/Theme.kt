@@ -72,9 +72,11 @@ private val Scheme = darkColorScheme(
     error = Palette.Warning,
 )
 
-// UI.md 1: no letter spacing on Chinese, nothing under 12 sp, and zh-CN so
-// shared Han characters never fall back to Japanese glyph shapes.
+// UI.md 1: no letter spacing on Chinese, nothing under 12 sp, and zh-CN in Chinese mode so
+// shared Han characters never fall back to Japanese glyph shapes; English mode uses en.
 private val Zh = androidx.compose.ui.text.intl.LocaleList("zh-CN")
+private val En = androidx.compose.ui.text.intl.LocaleList("en")
+private fun currentLocaleList() = if (AppLocale.language == UiLanguage.ENGLISH) En else Zh
 
 /*
  * Bundled faces (docs/FRONTEND_ITERATION_2026-11-24.md A2): Instrument Sans for Latin text,
@@ -155,39 +157,45 @@ val UiSans = UiFonts.family(UiFonts.SANS)
 /** Values, film codes, frame numbers: Barlow Semi Condensed (tabular figures) with Noto Sans SC behind it. */
 val UiMono = UiFonts.family(UiFonts.MONO)
 
-private fun TextStyle.zh() = copy(letterSpacing = 0.sp, localeList = Zh, fontFamily = UiSans)
+private fun TextStyle.localized(locales: androidx.compose.ui.text.intl.LocaleList) =
+    copy(letterSpacing = 0.sp, localeList = locales, fontFamily = UiSans)
 
-private val Type = Typography().let { t ->
+private fun typographyFor(locales: androidx.compose.ui.text.intl.LocaleList) = Typography().let { t ->
     t.copy(
-        displayLarge = t.displayLarge.zh(),
-        displayMedium = t.displayMedium.zh(),
-        displaySmall = t.displaySmall.zh(),
-        headlineLarge = t.headlineLarge.zh(),
-        headlineMedium = t.headlineMedium.zh(),
-        headlineSmall = t.headlineSmall.copy(fontWeight = FontWeight.SemiBold).zh(),
-        titleLarge = t.titleLarge.copy(fontSize = 20.sp, lineHeight = 28.sp, fontWeight = FontWeight.SemiBold).zh(),
-        titleMedium = t.titleMedium.copy(fontSize = 16.sp, lineHeight = 24.sp, fontWeight = FontWeight.SemiBold).zh(),
-        titleSmall = t.titleSmall.zh(),
-        bodyLarge = t.bodyLarge.zh(),
-        bodyMedium = t.bodyMedium.copy(fontSize = 14.sp, lineHeight = 22.sp).zh(),
-        bodySmall = t.bodySmall.copy(fontSize = 12.sp, lineHeight = 18.sp).zh(),
-        labelLarge = t.labelLarge.copy(fontSize = 13.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium).zh(),
+        displayLarge = t.displayLarge.localized(locales),
+        displayMedium = t.displayMedium.localized(locales),
+        displaySmall = t.displaySmall.localized(locales),
+        headlineLarge = t.headlineLarge.localized(locales),
+        headlineMedium = t.headlineMedium.localized(locales),
+        headlineSmall = t.headlineSmall.copy(fontWeight = FontWeight.SemiBold).localized(locales),
+        titleLarge = t.titleLarge.copy(fontSize = 20.sp, lineHeight = 28.sp, fontWeight = FontWeight.SemiBold).localized(locales),
+        titleMedium = t.titleMedium.copy(fontSize = 16.sp, lineHeight = 24.sp, fontWeight = FontWeight.SemiBold).localized(locales),
+        titleSmall = t.titleSmall.localized(locales),
+        bodyLarge = t.bodyLarge.localized(locales),
+        bodyMedium = t.bodyMedium.copy(fontSize = 14.sp, lineHeight = 22.sp).localized(locales),
+        bodySmall = t.bodySmall.copy(fontSize = 12.sp, lineHeight = 18.sp).localized(locales),
+        labelLarge = t.labelLarge.copy(fontSize = 13.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium).localized(locales),
         labelMedium = t.labelMedium.copy(fontSize = 13.sp, fontWeight = FontWeight.Medium,
-            fontFeatureSettings = "tnum").zh(),
-        labelSmall = t.labelSmall.copy(fontSize = 12.sp, lineHeight = 18.sp).zh(),
+            fontFeatureSettings = "tnum").localized(locales),
+        labelSmall = t.labelSmall.copy(fontSize = 12.sp, lineHeight = 18.sp).localized(locales),
     )
 }
 
+private val ZhType = typographyFor(Zh)
+private val EnType = typographyFor(En)
+
 /** Any readout that changes while a finger moves: tabular figures, so its width never jitters. */
-val Readout = TextStyle(fontFamily = UiMono, fontFeatureSettings = "tnum", fontWeight = FontWeight.Medium,
-    fontSize = 13.sp, localeList = Zh)
+val Readout: TextStyle
+    get() = TextStyle(fontFamily = UiMono, fontFeatureSettings = "tnum", fontWeight = FontWeight.Medium,
+        fontSize = 13.sp, localeList = currentLocaleList())
 
 @Composable
 fun SpektraTheme(content: @Composable () -> Unit) {
     // Build the four weights on a worker while the first frame lays out (ui-fonts.md 5).
     val c = androidx.compose.ui.platform.LocalContext.current
     androidx.compose.runtime.remember(c) { Thread({ UiFonts.warm(c) }, "ui-fonts").apply { isDaemon = true; start() } }
-    MaterialTheme(colorScheme = Scheme, typography = Type, shapes = Corners.material, content = content)
+    val typography = if (AppLocale.language == UiLanguage.ENGLISH) EnType else ZhType
+    MaterialTheme(colorScheme = Scheme, typography = typography, shapes = Corners.material, content = content)
 }
 
 /**

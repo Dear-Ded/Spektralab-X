@@ -24,13 +24,41 @@ set(SPEKTRALAB_LIBRAW_OPENMP ON CACHE BOOL "" FORCE)
 execute_process(COMMAND "${CMAKE_CXX_COMPILER}" --target=${CMAKE_CXX_COMPILER_TARGET} -print-file-name=libomp.a
     OUTPUT_VARIABLE spk_libomp OUTPUT_STRIP_TRAILING_WHITESPACE)
 if(NOT IS_ABSOLUTE "${spk_libomp}" OR NOT EXISTS "${spk_libomp}")
-    file(GLOB spk_libomp "${ANDROID_TOOLCHAIN_ROOT}/lib/clang/*/lib/linux/aarch64/libomp.a")
+    if(ANDROID_ABI STREQUAL "x86_64")
+        file(GLOB spk_libomp_candidates "${ANDROID_TOOLCHAIN_ROOT}/lib/clang/*/lib/linux/x86_64/libomp.a")
+    else()
+        file(GLOB spk_libomp_candidates "${ANDROID_TOOLCHAIN_ROOT}/lib/clang/*/lib/linux/aarch64/libomp.a")
+    endif()
+    list(GET spk_libomp_candidates 0 spk_libomp)
 endif()
 if(NOT spk_libomp OR NOT EXISTS "${spk_libomp}")
     message(FATAL_ERROR "LibRaw OpenMP needs the NDK's static libomp.a")
 endif()
 set(OpenMP_omp_LIBRARY "${spk_libomp}" CACHE FILEPATH "Static libomp from the NDK" FORCE)
 set(BUILD_TESTING OFF CACHE BOOL "" FORCE)
+
+# Bit-reproducible native builds with zero host filesystem path leaks.
+get_filename_component(spk_repo_root "${CMAKE_CURRENT_LIST_DIR}/../../../.." ABSOLUTE)
+get_filename_component(spk_upstream_abs "${SPK_UPSTREAM}" ABSOLUTE)
+set(spk_repro_flags
+    "-Wno-builtin-macro-redefined"
+    "-D__DATE__=\"2026-01-01\""
+    "-D__TIME__=\"00:00:00\"")
+foreach(pair
+    "${CMAKE_SOURCE_DIR}=/src"
+    "${CMAKE_BINARY_DIR}=/build"
+    "${spk_repo_root}=/repo"
+    "${spk_upstream_abs}=/upstream")
+    list(APPEND spk_repro_flags "-ffile-prefix-map=${pair}")
+    if(pair MATCHES "^([A-Za-z]):(.*)$")
+        string(TOUPPER "${CMAKE_MATCH_1}" drv_hi)
+        string(TOLOWER "${CMAKE_MATCH_1}" drv_lo)
+        list(APPEND spk_repro_flags "-ffile-prefix-map=${drv_hi}:${CMAKE_MATCH_2}")
+        list(APPEND spk_repro_flags "-ffile-prefix-map=${drv_lo}:${CMAKE_MATCH_2}")
+    endif()
+endforeach()
+list(REMOVE_DUPLICATES spk_repro_flags)
+add_compile_options(${spk_repro_flags})
 
 set(spk_deps "${SPK_UPSTREAM}/build/deps")
 set(SPEKTRALAB_DEPS_DIR "${spk_deps}" CACHE PATH "" FORCE)
@@ -109,7 +137,7 @@ endfunction()
 spk_slice(spk_cctf spk_output_src "static inline float spow" "bool OutputTransform::fetch")
 spk_slice(spk_cam16 spk_output_src "static inline void cam16ucs_into" "template <typename F>")
 file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/generated/upstream_output_math.inc"
-    "// Generated from ${SPK_UPSTREAM}/engine/host/output.cpp. Do not edit.
+    "// Generated from upstream/engine/host/output.cpp. Do not edit.
 ${spk_cctf}
 ${spk_cam16}
 ")
@@ -120,7 +148,7 @@ file(READ "${SPK_UPSTREAM}/engine/host/image_io.cpp" spk_io_cpp)
 spk_slice(spk_rgb_space spk_io_hpp "struct Trc {" "bool parse_icc(")
 spk_slice(spk_spaces spk_io_cpp "double Trc::decode" "static uint32_t be32")
 file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/generated/upstream_input_math.inc"
-    "// Generated from ${SPK_UPSTREAM}/engine/host/image_io.{hpp,cpp}. Do not edit.
+    "// Generated from upstream/engine/host/image_io.{hpp,cpp}. Do not edit.
 ${spk_rgb_space}
 ${spk_spaces}
 ")
@@ -138,13 +166,18 @@ endif()
 set(spk_jpeg_prefix "${CMAKE_CURRENT_BINARY_DIR}/jpeg-install")
 set(spk_jpeg_lib "${spk_jpeg_prefix}/lib/libjpeg.a")
 file(MAKE_DIRECTORY "${spk_jpeg_prefix}/include")
-ExternalProject_Add(spk_jpeg_build SOURCE_DIR "${spk_jpeg_src}"
+file(TO_CMAKE_PATH "${CMAKE_TOOLCHAIN_FILE}" spk_toolchain_cm)
+file(TO_CMAKE_PATH "${CMAKE_MAKE_PROGRAM}" spk_make_cm)
+file(TO_CMAKE_PATH "${spk_jpeg_src}" spk_jpeg_src_cm)
+file(TO_CMAKE_PATH "${spk_jpeg_prefix}" spk_jpeg_prefix_cm)
+ExternalProject_Add(spk_jpeg_build SOURCE_DIR "${spk_jpeg_src_cm}"
     DOWNLOAD_COMMAND "" UPDATE_COMMAND ""
-    CMAKE_ARGS -DCMAKE_TOOLCHAIN_FILE=${CMAKE_TOOLCHAIN_FILE} -DANDROID_ABI=${ANDROID_ABI}
+    CMAKE_ARGS -DCMAKE_TOOLCHAIN_FILE=${spk_toolchain_cm} -DANDROID_ABI=${ANDROID_ABI}
         -DANDROID_PLATFORM=${ANDROID_PLATFORM} -DCMAKE_BUILD_TYPE=Release
-        -DCMAKE_MAKE_PROGRAM=${CMAKE_MAKE_PROGRAM}
-        -DCMAKE_INSTALL_PREFIX=${spk_jpeg_prefix} -DCMAKE_INSTALL_LIBDIR=lib
+        -DCMAKE_MAKE_PROGRAM=${spk_make_cm}
+        -DCMAKE_INSTALL_PREFIX=${spk_jpeg_prefix_cm} -DCMAKE_INSTALL_LIBDIR=lib
         -DCMAKE_POSITION_INDEPENDENT_CODE=ON
+        "-DCMAKE_C_FLAGS=-ffile-prefix-map=${spk_jpeg_src_cm}=/deps/libjpeg-turbo -ffile-prefix-map=${spk_jpeg_prefix_cm}=/build/jpeg"
         -DENABLE_SHARED=OFF -DENABLE_STATIC=ON -DWITH_TURBOJPEG=OFF
         -DWITH_TOOLS=OFF -DWITH_TESTS=OFF -DWITH_SIMD=ON
     BUILD_BYPRODUCTS "${spk_jpeg_lib}" LOG_CONFIGURE ON LOG_BUILD ON LOG_INSTALL ON)

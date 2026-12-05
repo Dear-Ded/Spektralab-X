@@ -11,6 +11,8 @@ import android.provider.MediaStore
 import androidx.exifinterface.media.ExifInterface
 import java.io.File
 import java.io.InputStream
+import java.util.Locale
+import kotlin.math.roundToInt
 
 /**
  * Shooting metadata carried from the source photo to an exported JPEG.
@@ -22,7 +24,7 @@ import java.io.InputStream
  * Orientation is always written as 1, because both decoders (ImageDecoder and
  * LibRaw) have already rotated the pixels.
  */
-class ExifCopy private constructor(private val values: Map<String, String>) {
+class ExifCopy internal constructor(private val values: Map<String, String>) {
 
     val isEmpty get() = values.isEmpty()
 
@@ -50,10 +52,18 @@ class ExifCopy private constructor(private val values: Map<String, String>) {
 
     fun fNumber(): Double? = rational(ExifInterface.TAG_F_NUMBER)
 
-    fun aperture(): String? = fNumber()?.let { if (it >= 10) "%.0f".format(it) else "%.1f".format(it).removeSuffix(".0") }
+    fun aperture(): String? = fNumber()?.let {
+        if (it >= 10.0) String.format(Locale.ROOT, "%.0f", it)
+        else String.format(Locale.ROOT, "%.1f", it).removeSuffix(".0")
+    }
 
     fun shutter(): String? = rational(ExifInterface.TAG_EXPOSURE_TIME)?.let { t ->
-        if (t >= 1) "${"%.1f".format(t).removeSuffix(".0")}s" else "1/${kotlin.math.round(1 / t).toInt()}s"
+        when {
+            t > 86400.0 -> null
+            t >= 0.3 -> "${String.format(Locale.ROOT, "%.1f", t).removeSuffix(".0")}s"
+            t >= 1.0 / 64000.0 -> "1/${(1.0 / t).roundToInt()}s"
+            else -> null
+        }
     }
 
     fun iso(): Int? = values[ExifInterface.TAG_PHOTOGRAPHIC_SENSITIVITY]?.split(',')?.firstOrNull()?.trim()?.toIntOrNull()

@@ -49,10 +49,11 @@ const heroEl = $('[data-hero]');
 const heroMedia = $('.hero__media', heroEl);
 const heroGl = hero(heroEl, { reduced });
 const heroTick = now => {
-  heroGl.tick(now);
-  if (reduced) return;
+  const busy = heroGl.tick(now);
+  if (reduced) return false;
   const y = scrollY / innerHeight;                     // the print sinks back as you leave it
   if (y < 1.2) heroMedia.style.transform = `translate3d(0, ${y * 18}vh, 0) scale(${1 + y * 0.08})`;
+  return busy;
 };
 
 // ── 2 statement: read in the light, one character at a time ─
@@ -125,7 +126,14 @@ const setScene = i => {
   scenes.forEach((s, j) => s.classList.toggle('is-on', j === i));
   devFilm.textContent = scenes[i].dataset.film; devMeta.textContent = scenes[i].dataset.meta;
 };
-devRange.addEventListener('input', () => { devManual = 100 - +devRange.value; });
+const applyDevSplit = x => {
+  devStage.style.setProperty('--x', x.toFixed(2) + '%');
+  if (x <= 0.2 || x >= 99.8) devStage.dataset.edge = ''; else delete devStage.dataset.edge;
+};
+devRange.addEventListener('input', () => {
+  devManual = 100 - +devRange.value;
+  applyDevSplit(devManual);
+});
 const devTick = () => {
   if (reduced) return;
   const p = progress(dev) * scenes.length;
@@ -134,8 +142,7 @@ const devTick = () => {
   const k = p - i;                                     // hold the decode, wipe, hold the print
   const w = clamp((k - 0.16) / 0.56);
   const x = devManual ?? (100 - (w * w * (3 - 2 * w)) * 100);
-  devStage.style.setProperty('--x', x.toFixed(2) + '%');
-  if (x <= 0.2 || x >= 99.8) devStage.dataset.edge = ''; else delete devStage.dataset.edge;
+  applyDevSplit(x);
 };
 addEventListener('wheel', () => { devManual = null; }, { passive: true });
 addEventListener('touchmove', () => { devManual = null; }, { passive: true });
@@ -154,7 +161,9 @@ const placeLoupe = async () => {
   const s = Math.max(W / im.naturalWidth, H / im.naturalHeight);   // object-fit: cover
   const dw = im.naturalWidth * s, dh = im.naturalHeight * s, ox = (W - dw) / 2, oy = (H - dh) / 2;
   const z = Math.max(1.6, Math.min(3, 1 / s));                    // as close as the render allows
-  const px = lx * W, py = ly * H, d = loupe.offsetWidth;
+  const d = loupe.offsetWidth, r = d / 2 + 8;
+  const px = clamp(lx * W, Math.min(r, W / 2), Math.max(W - r, W / 2));
+  const py = clamp(ly * H, Math.min(r, H / 2), Math.max(H - r, H / 2));
   loupe.style.setProperty('--lx', px + 'px'); loupe.style.setProperty('--ly', py + 'px');
   lview.style.backgroundImage = `url(${im.src})`;
   lview.style.backgroundSize = `${dw * z}px ${dh * z}px`;
@@ -189,15 +198,18 @@ const app = $('[data-app]');
 const phone = $('[data-app-phone]', app);
 const shots = $$('[data-app-shot]', app), steps = $$('[data-app-step]', app);
 let appStep = 0;
+const showAppStep = i => {
+  if (i === appStep) return;
+  appStep = i;
+  shots.forEach((s, j) => s.classList.toggle('is-on', j === i));
+  steps.forEach((s, j) => s.classList.toggle('is-on', j === i));
+};
+steps.forEach((s, i) => s.addEventListener('click', () => showAppStep(i)));
 const appTick = () => {
   if (reduced) return;
   const p = progress(app);
   const i = Math.min(steps.length - 1, Math.floor(p * steps.length));
-  if (i !== appStep) {
-    appStep = i;
-    shots.forEach((s, j) => s.classList.toggle('is-on', j === i));
-    steps.forEach((s, j) => s.classList.toggle('is-on', j === i));
-  }
+  showAppStep(i);
   phone.style.setProperty('--ry', (-20 + p * 34).toFixed(2) + 'deg');
   phone.style.setProperty('--rx', (8 - p * 10).toFixed(2) + 'deg');
   phone.style.setProperty('--rz', (2 - p * 3).toFixed(2) + 'deg');
@@ -221,18 +233,29 @@ const io = new IntersectionObserver(es => es.forEach(e => {
 }), { rootMargin: '0px 0px -10% 0px' });
 $$('.rv').forEach(el => io.observe(el));
 
-// ── one loop ────────────────────────────────────────────────
+// ── one loop (sleeps when hidden or settled) ────────────────
+let rafId = 0, lastScrollY = -1, idleFrames = 0;
+const wake = () => { idleFrames = 0; if (!rafId && !document.hidden) rafId = requestAnimationFrame(loop); };
 const loop = now => {
+  rafId = 0;
+  if (document.hidden) return;
   lenis?.raf(now);
   navTick();
-  if (seen(heroEl)) heroTick(now);
+  let active = false;
+  if (seen(heroEl) && heroTick(now)) active = true;
   wordsTick();
-  if (stripGl && seen(films)) stripGl.tick(progress(films), now / 1000);
+  if (stripGl && seen(films) && stripGl.tick(progress(films), now / 1000)) active = true;
   if (seen(dev)) devTick();
   if (seen(app)) appTick();
-  requestAnimationFrame(loop);
+  if (Math.abs(scrollY - lastScrollY) > 0.05) { lastScrollY = scrollY; active = true; }
+  if (active) idleFrames = 0; else idleFrames++;
+  if (idleFrames < 20) rafId = requestAnimationFrame(loop);
 };
-requestAnimationFrame(loop);
+['scroll', 'wheel', 'touchstart', 'touchmove', 'pointermove', 'resize', 'keydown'].forEach(ev =>
+  addEventListener(ev, wake, { passive: true })
+);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) wake(); });
+wake();
 
 // ── the latest release (the static text stays if this fails) ─
 const fmtDate = iso => { const d = new Date(iso), p = n => String(n).padStart(2, '0'); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`; };

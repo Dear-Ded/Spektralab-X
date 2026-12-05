@@ -30,8 +30,7 @@ public:
             std::remove(pattern.data());
             throw std::runtime_error("cannot unlink JPEG row spool");
         }
-        spool->file_ = fdopen(fd, "w+b");
-        if (!spool->file_) { close(fd); throw std::runtime_error("cannot open JPEG row spool"); }
+        spool->fd_ = fd;
         const uint64_t bytes = uint64_t(w) * h * 4;
         int reserved;
         do { reserved = fallocate(fd, 0, 0, off_t(bytes)); } while (reserved != 0 && errno == EINTR);
@@ -54,7 +53,7 @@ public:
         return spool;
     }
 
-    ~Rgba8Spool() { if (file_) std::fclose(file_); }
+    ~Rgba8Spool() { if (fd_ >= 0) close(fd_); }
     Rgba8Spool(const Rgba8Spool&) = delete;
     Rgba8Spool& operator=(const Rgba8Spool&) = delete;
 
@@ -63,14 +62,25 @@ public:
         const size_t rows = rgba.size() / stride;
         if (ready_ || rgba.empty() || rgba.size() % stride || rows > h_ - written_)
             throw std::invalid_argument("invalid JPEG spool rows");
-        if (std::fwrite(rgba.data(), 1, rgba.size(), file_) != rgba.size())
-            throw std::runtime_error("JPEG row spool write failed");
+        const uint8_t* p = rgba.data();
+        size_t rem = rgba.size();
+        off_t off = off_t(uint64_t(written_) * stride);
+        while (rem > 0) {
+            const ssize_t n = pwrite(fd_, p, rem, off);
+            if (n < 0) {
+                if (errno == EINTR) continue;
+                throw std::runtime_error("JPEG row spool write failed");
+            }
+            if (n == 0) throw std::runtime_error("JPEG row spool short write");
+            p += size_t(n);
+            rem -= size_t(n);
+            off += n;
+        }
         written_ += uint32_t(rows);
     }
 
     void seal() {
         if (written_ != h_) throw std::runtime_error("incomplete JPEG row spool");
-        if (std::fflush(file_) != 0) throw std::runtime_error("JPEG row spool flush failed");
         ready_ = true;
     }
 
@@ -78,15 +88,26 @@ public:
         if (!ready_ || y0 > h_ || count > h_ - y0) throw std::out_of_range("JPEG spool row range");
         const size_t stride = size_t(w_) * 4;
         scratch.resize(stride * count);
-        if (fseeko(file_, off_t(size_t(y0) * stride), SEEK_SET) != 0 ||
-            std::fread(scratch.data(), 1, scratch.size(), file_) != scratch.size())
-            throw std::runtime_error("JPEG row spool read failed");
+        uint8_t* p = scratch.data();
+        size_t rem = scratch.size();
+        off_t off = off_t(uint64_t(y0) * stride);
+        while (rem > 0) {
+            const ssize_t n = pread(fd_, p, rem, off);
+            if (n < 0) {
+                if (errno == EINTR) continue;
+                throw std::runtime_error("JPEG row spool read failed");
+            }
+            if (n == 0) throw std::runtime_error("JPEG row spool unexpected EOF");
+            p += size_t(n);
+            rem -= size_t(n);
+            off += n;
+        }
         return {scratch.data(), stride};
     }
 
 private:
     Rgba8Spool(uint32_t w, uint32_t h) : w_(w), h_(h) {}
-    std::FILE* file_ = nullptr;
+    int fd_ = -1;
     uint32_t w_, h_, written_ = 0;
     bool ready_ = false;
 };

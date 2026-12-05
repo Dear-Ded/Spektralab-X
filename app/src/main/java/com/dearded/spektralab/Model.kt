@@ -231,10 +231,47 @@ data class Edit(
     fun withoutStyle() = withoutEffects().copy(noFilm = true, look = Look.NEUTRAL)
 
     /** A quarter turn by [by]: the same crop region, so its output aspect flips on odd turns. */
-    fun turned(by: Int) = copy(
-        quarterTurns = (quarterTurns + by) % 4,
-        cropAspect = if (by % 2 == 1 && cropAspect > 0) 1.0 / cropAspect else cropAspect,
-    )
+    fun turned(by: Int): Edit {
+        val norm = ((by % 4) + 4) % 4
+        if (norm == 0) return this
+        // Engine geometry applies quarterTurns first and flipH second, so when flipH is on,
+        // turning the underlying frame by `norm` rotates the already-flipped output by `4 - norm`.
+        val effTurns = if (flipH) (4 - norm) % 4 else norm
+        val nextMasks = if (look.masks.isEmpty()) look.masks else look.masks.map { it.rotatedCw(effTurns) }
+        return copy(
+            quarterTurns = (quarterTurns + norm) % 4,
+            cropAspect = if (norm % 2 == 1 && cropAspect > 0) 1.0 / cropAspect else cropAspect,
+            look = if (nextMasks === look.masks) look else look.copy(masks = nextMasks),
+        )
+    }
+
+    /** Toggles horizontal flip to [on], mirroring Layer 2 local masks when the flip state changes. */
+    fun withFlipH(on: Boolean): Edit {
+        if (on == flipH) return this
+        val nextMasks = if (look.masks.isEmpty()) look.masks else look.masks.map { it.flippedHorizontally() }
+        return copy(
+            flipH = on,
+            look = if (nextMasks === look.masks) look else look.copy(masks = nextMasks),
+        )
+    }
+
+    /** Remaps Layer 2 local masks when the source crop rectangle changes at the same orientation. */
+    fun withCropMasksFrom(previous: Edit, srcW: Int, srcH: Int): Edit {
+        if (look.masks.isEmpty() || srcW <= 0 || srcH <= 0 ||
+            quarterTurns % 4 != previous.quarterTurns % 4 || flipH != previous.flipH) return this
+        if (kotlin.math.abs(cropX - previous.cropX) < 1e-9 &&
+            kotlin.math.abs(cropY - previous.cropY) < 1e-9 &&
+            kotlin.math.abs(cropW - previous.cropW) < 1e-9 &&
+            kotlin.math.abs(cropH - previous.cropH) < 1e-9) return this
+        val nextMasks = look.masks.map {
+            it.remappedCrop(
+                previous.cropX, previous.cropY, previous.cropW, previous.cropH,
+                cropX, cropY, cropW, cropH,
+                srcW, srcH, quarterTurns, flipH,
+            )
+        }
+        return copy(look = look.copy(masks = nextMasks))
+    }
 
     fun toJson(): JSONObject = JSONObject().apply {
         for ((key, get) in FIELDS) put(key, get(this@Edit))
@@ -637,6 +674,82 @@ data class Edit(
 
         const val LIVE_EDGE = 1024
     }
+}
+
+private fun normalizeMaskAngle(deg: Double): Double {
+    var a = deg % 360.0
+    if (a > 180.0) a -= 360.0
+    if (a <= -180.0) a += 360.0
+    return if (a == -0.0) 0.0 else a
+}
+
+private fun rotatePointCw(x: Double, y: Double, turns: Int): Pair<Double, Double> = when (((turns % 4) + 4) % 4) {
+    1 -> (1.0 - y) to x
+    2 -> (1.0 - x) to (1.0 - y)
+    3 -> y to (1.0 - x)
+    else -> x to y
+}
+
+internal fun EditMask.rotatedCw(turns: Int): EditMask {
+    val k = ((turns % 4) + 4) % 4
+    if (k == 0) return this
+    val (nax, nay) = rotatePointCw(ax, ay, k)
+    val (nbx, nby) = rotatePointCw(bx, by, k)
+    val nextStamps = if (stamps.isEmpty()) stamps else stamps.map { s ->
+        val (sx, sy) = rotatePointCw(s.x, s.y, k)
+        s.copy(x = sx, y = sy)
+    }
+    return copy(
+        ax = nax, ay = nay,
+        bx = nbx, by = nby,
+        angle = normalizeMaskAngle(angle + 90.0 * k),
+        stamps = nextStamps,
+    )
+}
+
+internal fun EditMask.flippedHorizontally(): EditMask {
+    val nextStamps = if (stamps.isEmpty()) stamps else stamps.map { s -> s.copy(x = 1.0 - s.x) }
+    return copy(
+        ax = 1.0 - ax,
+        bx = 1.0 - bx,
+        angle = if (angle == 0.0) 0.0 else normalizeMaskAngle(-angle),
+        stamps = nextStamps,
+    )
+}
+
+internal fun EditMask.remappedCrop(
+    oldX: Double, oldY: Double, oldW: Double, oldH: Double,
+    newX: Double, newY: Double, newW: Double, newH: Double,
+    srcW: Int, srcH: Int, quarterTurns: Int, flipH: Boolean,
+): EditMask {
+    val nw = newW.coerceAtLeast(1e-6)
+    val nh = newH.coerceAtLeast(1e-6)
+    val t = ((quarterTurns % 4) + 4) % 4
+    fun mapPoint(u: Double, v: Double): Pair<Double, Double> {
+        val u1 = if (flipH) 1.0 - u else u
+        val (cu, cv) = rotatePointCw(u1, v, (4 - t) % 4)
+        val cu2 = ((oldX + cu * oldW) - newX) / nw
+        val cv2 = ((oldY + cv * oldH) - newY) / nh
+        val (ru, rv) = rotatePointCw(cu2, cv2, t)
+        val fu = if (flipH) 1.0 - ru else ru
+        return fu.coerceIn(-2.0, 3.0) to rv.coerceIn(-2.0, 3.0)
+    }
+    val oldLong = kotlin.math.max(srcW * oldW, srcH * oldH).coerceAtLeast(1e-6)
+    val newLong = kotlin.math.max(srcW * nw, srcH * nh).coerceAtLeast(1e-6)
+    val scale = oldLong / newLong
+    val (nax, nay) = mapPoint(ax, ay)
+    val (nbx, nby) = mapPoint(bx, by)
+    val nextStamps = if (stamps.isEmpty()) stamps else stamps.map { s ->
+        val (sx, sy) = mapPoint(s.x, s.y)
+        s.copy(x = sx, y = sy, radius = (s.radius * scale).coerceIn(1e-4, 1.0))
+    }
+    return copy(
+        ax = nax, ay = nay,
+        bx = nbx, by = nby,
+        rx = (rx * scale).coerceIn(0.005, 3.0),
+        ry = (ry * scale).coerceIn(0.005, 3.0),
+        stamps = nextStamps,
+    )
 }
 
 data class SourceInfo(

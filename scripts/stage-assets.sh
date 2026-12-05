@@ -15,8 +15,12 @@ up="$(cd "${1:-$repo/upstream}" && pwd)"
 engine="$up/engine"
 out="$repo/app/src/main/assets/engine"
 glslang="${GLSLANG:-$(command -v glslangValidator || true)}"
-if [[ -z "$glslang" ]]; then
-  echo "glslangValidator not found (install glslang-tools or set GLSLANG)" >&2
+glslc_bin="${GLSLC:-$(command -v glslc || true)}"
+if [[ -z "$glslang" && -z "$glslc_bin" && -n "${ANDROID_HOME:-}" ]]; then
+  glslc_bin="$(find "$ANDROID_HOME/ndk" -name 'glslc*' -type f 2>/dev/null | sort -V | tail -n1 || true)"
+fi
+if [[ -z "$glslang" && -z "$glslc_bin" ]]; then
+  echo "neither glslangValidator nor glslc found (install glslang-tools, set GLSLANG/GLSLC, or set ANDROID_HOME with NDK)" >&2
   exit 1
 fi
 
@@ -54,8 +58,13 @@ kernels="$(sed -n '/set(SPEKTRALAB_VULKAN_KERNELS/,/CACHE INTERNAL/p' "$engine/C
            grep -o 'spk_[a-z0-9_]*' | grep -v '^spk_$' | sort -u)"
 count=0
 for k in $kernels; do
-  "$glslang" -V --target-env vulkan1.0 -I"$engine/src/shaders/vulkan" \
-    -o "$out/vulkan/$k.spv" "$engine/src/shaders/vulkan/$k.comp" >/dev/null
+  if [[ -n "$glslang" ]]; then
+    "$glslang" -V --target-env vulkan1.0 -I"$engine/src/shaders/vulkan" \
+      -o "$out/vulkan/$k.spv" "$engine/src/shaders/vulkan/$k.comp" >/dev/null
+  else
+    "$glslc_bin" --target-env=vulkan1.0 -I"$engine/src/shaders/vulkan" \
+      -fshader-stage=compute -o "$out/vulkan/$k.spv" "$engine/src/shaders/vulkan/$k.comp"
+  fi
   count=$((count + 1))
 done
 if [[ $count -lt 40 ]]; then

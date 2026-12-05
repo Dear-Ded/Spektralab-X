@@ -140,13 +140,81 @@ class SourceLoader(private val context: Context) {
         }
         // Taken before any rescale or copy: the gain map is sampled by
         // normalised position, so the base's final size does not matter.
+        // If decoded.hasGainmap() was true but GainmapReader.read(decoded) returned null
+        // (malformed gain map), preserve F16 SDR precision rather than downgrading to 8-bit.
         val gain = if (android.os.Build.VERSION.SDK_INT >= 34) GainmapReader.read(decoded) else null
-        val hasGainmap = android.os.Build.VERSION.SDK_INT >= 34 && decoded.hasGainmap()
         return preparePhoto(decoded, gain, edge, maxPixels, sourceWidth, sourceHeight,
-            highPrecisionSdr && !hasGainmap)
+            highPrecisionSdr && gain == null)
     }
 
     companion object {
+        const val AUTO_IDT_SMARTPHONE_STOPS = 0.5f
+
+        private val SMARTPHONE_MAKES = setOf(
+            "apple", "xiaomi", "redmi", "poco", "samsung", "google",
+            "vivo", "iqoo", "oppo", "realme", "oneplus", "huawei", "honor",
+            "motorola", "nothing", "meizu", "nubia",
+        )
+        private val SMARTPHONE_MODEL_TOKENS = listOf(
+            "iphone", "ipad", "pixel", "galaxy", "sm-", "xperia", "oneplus", "redmi", "poco", "iqoo", "realme",
+        )
+
+        internal fun shouldKeepHighPrecisionSdr(
+            encodedSdr: Boolean,
+            hasValidGainmap: Boolean,
+            isRgbaF16: Boolean,
+        ): Boolean = encodedSdr && !hasValidGainmap && isRgbaF16
+
+        /** Pure end-to-end decision from decode metadata + gainmap extraction result to [PhotoInputRoute]. */
+        internal fun resolvePhotoInputRoute(
+            encodedSdrHeader: Boolean,
+            decodedIsF16: Boolean,
+            @Suppress("UNUSED_PARAMETER") hasGainmapHeader: Boolean,
+            gainmapExtracted: Boolean,
+            highlightStops: Float,
+        ): PhotoInputRoute {
+            val keepF16 = shouldKeepHighPrecisionSdr(
+                encodedSdr = encodedSdrHeader && !gainmapExtracted,
+                hasValidGainmap = gainmapExtracted,
+                isRgbaF16 = decodedIsF16,
+            )
+            return selectPhotoInputRoute(
+                hdr = gainmapExtracted,
+                highPrecisionSdr = keepF16,
+                highlightStops = highlightStops,
+            )
+        }
+
+        internal fun isSmartphoneExif(exifMake: String?, exifModel: String?): Boolean {
+            val make = exifMake?.trim()?.lowercase(Locale.ROOT).orEmpty()
+            val model = exifModel?.trim()?.lowercase(Locale.ROOT).orEmpty()
+            if (make.isEmpty() && model.isEmpty()) return false
+            if (SMARTPHONE_MAKES.any { make == it || make.startsWith("$it ") || make.startsWith("$it/") || make.contains(" $it") }) {
+                return true
+            }
+            return SMARTPHONE_MODEL_TOKENS.any { model.contains(it) }
+        }
+
+        /**
+         * Display-referred Auto-IDT helper for smartphone SDR photos: gently recovers
+         * [AUTO_IDT_SMARTPHONE_STOPS] of highlight shoulder headroom when [userHighlightStops]
+         * is at default 0, the file is neither RAW nor Ultra HDR GainMap, and EXIF identifies
+         * a smartphone camera.
+         */
+        @JvmOverloads
+        fun suggestAutoHighlightStops(
+            exifMake: String?,
+            exifModel: String?,
+            isRaw: Boolean,
+            hasGainmap: Boolean,
+            userHighlightStops: Float,
+            autoIdtEnabled: Boolean = true,
+        ): Float {
+            if (!userHighlightStops.isFinite() || userHighlightStops < 0f) return 0f
+            if (userHighlightStops > 0f || !autoIdtEnabled || isRaw || hasGainmap) return userHighlightStops
+            return if (isSmartphoneExif(exifMake, exifModel)) AUTO_IDT_SMARTPHONE_STOPS else 0f
+        }
+
         /** Owns decoder pixels until a validated photo takes them, including on failure. */
         internal fun preparePhoto(decoded: Bitmap, gain: Pair<Bitmap, FloatArray>?, edge: Int, maxPixels: Long,
                                   sourceWidth: Int, sourceHeight: Int, highPrecisionSdr: Boolean = true): Photo {
@@ -160,7 +228,7 @@ class SourceLoader(private val context: Context) {
                     if (scaled !== out) out.recycle()
                     out = scaled
                 }
-                val keepF16 = highPrecisionSdr && gain == null && out.config == Bitmap.Config.RGBA_F16
+                val keepF16 = shouldKeepHighPrecisionSdr(highPrecisionSdr, gain != null, out.config == Bitmap.Config.RGBA_F16)
                 if (out.config != Bitmap.Config.ARGB_8888 && !keepF16) {
                     val copy = out.copy(Bitmap.Config.ARGB_8888, false)
                         ?: throw EngineException(tr("无法转换图像格式"))

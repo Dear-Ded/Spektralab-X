@@ -79,6 +79,15 @@ object FilmThumbs {
 
     fun clear() = memory.evictAll()
 
+    fun trimMemory(level: Int) {
+        when {
+            level >= android.content.ComponentCallbacks2.TRIM_MEMORY_BACKGROUND ||
+                level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL -> memory.evictAll()
+            level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
+                level == android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN -> memory.trimToSize(memory.size() / 2)
+        }
+    }
+
     /**
      * [frame] through [edit] at about [px], or null if it could not be
      * developed. Suspends until the engine is idle; [priority] is read each

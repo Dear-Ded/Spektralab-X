@@ -54,7 +54,7 @@ private fun rememberLightLevel(active: Boolean): Animatable<Float, *> {
 @Composable
 private fun rememberLightClock(running: Boolean): androidx.compose.runtime.MutableFloatState {
     val clock = remember { mutableFloatStateOf(17f) }
-    val moving = remember { motionAllowed() }
+    val moving = !rememberReduceMotion()
     LaunchedEffect(running && moving) {
         if (!(running && moving)) return@LaunchedEffect
         var last = 0L

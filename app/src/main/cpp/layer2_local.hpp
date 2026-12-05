@@ -134,19 +134,23 @@ struct Tone {
     Tone() = default;
     // exposure, contrast, brightness, saturation, highlights, shadows, black, white, temperature, tint
     explicit Tone(const float* a) {
-        const float t = a[8] / 100, g = a[9] / 100;
+        auto cl = [&](int idx, float lo, float hi) {
+            return std::isfinite(a[idx]) ? std::clamp(a[idx], lo, hi) : 0.0f;
+        };
+        const float t = cl(8, -100.0f, 100.0f) / 100, g = cl(9, -100.0f, 100.0f) / 100;
         wb[0] = 1 + 0.18f * t; wb[1] = 1 - 0.12f * g; wb[2] = 1 - 0.18f * t;
-        gain = std::pow(2.0f, a[0] / 2.2f);
-        linear_gain = std::exp2(double(a[0]));
-        encoded_gain = std::exp2(double(a[0]) / 1.8);
-        contrast = a[1] / 100;
-        bright = a[2] / 100;
+        const float ev = cl(0, -10.0f, 10.0f);
+        gain = std::pow(2.0f, ev / 2.2f);
+        linear_gain = std::exp2(double(ev));
+        encoded_gain = std::exp2(double(ev) / 1.8);
+        contrast = cl(1, -100.0f, 100.0f) / 100;
+        bright = cl(2, -100.0f, 100.0f) / 100;
         bright_e = 1.0f / (1.0f + bright * 0.8f);
-        saturation = 1 + a[3] / 100;
-        highlights = a[4] / 100;
-        shadows = a[5] / 100;
-        black = a[6] / 100;
-        span = std::max(1 - black - a[7] / 100, 0.05f);
+        saturation = 1 + cl(3, -100.0f, 100.0f) / 100;
+        highlights = cl(4, -100.0f, 100.0f) / 100;
+        shadows = cl(5, -100.0f, 100.0f) / 100;
+        black = cl(6, -100.0f, 100.0f) / 100;
+        span = std::max(1 - black - cl(7, -100.0f, 100.0f) / 100, 0.05f);
     }
 
     void apply(float c[3], bool unquantised = false) const {

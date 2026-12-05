@@ -58,7 +58,7 @@
 
 ## 联名标识
 
-Xiaomi × Leica、vivo × ZEISS、OPPO × Hasselblad 没有单独的联名图形文件，绘制时把两个品牌各自的 logo 并排，中间用细竖线隔开。联名只能在边框面板里手动选，EXIF 自动识别不会给出联名（手机写入的 Make 只有手机厂商）。
+Xiaomi × Leica、vivo × ZEISS、OPPO × Hasselblad、Huawei × XMAGE 没有单独的联名图形文件，绘制时把两个品牌各自的 logo 并排，中间用细竖线隔开。联名只能在边框面板里手动选，EXIF 自动识别不会给出联名（手机写入的 Make 只有手机厂商）。内置共计 33 个独立品牌矢量文件（其中 24 个可按 EXIF 自动识别相机/手机品牌，7 个为胶片品牌，其余用于联名组合）及 4 款手动联名水印。
 
 ## 转换方法
 

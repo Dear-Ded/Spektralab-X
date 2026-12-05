@@ -84,7 +84,10 @@ internal class Knob(
 )
 
 @Composable
-internal fun KnobRow(id: String, knobs: List<Knob>, enabled: Boolean, image: Bitmap?, onDrag: (Boolean) -> Unit = {}) {
+internal fun KnobRow(
+    id: String, knobs: List<Knob>, enabled: Boolean, image: Bitmap?,
+    imageVersion: Long = 0L, onDrag: (Boolean) -> Unit = {},
+) {
     val view = LocalView.current
     var picked by rememberSaveable(id) { mutableStateOf(knobs.first().key) }
     val current = knobs.firstOrNull { it.key == picked } ?: knobs.first()
@@ -94,7 +97,7 @@ internal fun KnobRow(id: String, knobs: List<Knob>, enabled: Boolean, image: Bit
         AnimatedContent(current.key, transitionSpec = { fadeIn(Motion.defaultEffects()) togetherWith fadeOut(Motion.fastEffects()) }, label = "knob") { key ->
             val k = knobs.firstOrNull { it.key == key } ?: return@AnimatedContent
             Column {
-                k.zone?.let { ToneStrip(image, it) }
+                k.zone?.let { ToneStrip(image, imageVersion, it) }
                 LabeledSlider(k.label, k.value, k.min, k.max, k.default, enabled, k.format, onDrag = onDrag, tint = k.tint, stops = k.stops, showName = false, onChange = k.onChange)
             }
         }
@@ -173,8 +176,8 @@ private fun ParamCarousel(knobs: List<Knob>, selected: String, enabled: Boolean,
  * [zone] works on lit, the rest left grey. Clipping at either end gets a small coloured mark.
  */
 @Composable
-private fun ToneStrip(image: Bitmap?, zone: (Float) -> Float) {
-    val hist by produceState<Histogram?>(null, image) {
+private fun ToneStrip(image: Bitmap?, imageVersion: Long, zone: (Float) -> Float) {
+    val hist by produceState<Histogram?>(null, image, imageVersion) {
         value = image?.let { b -> withContext(Dispatchers.Default) { Histogram.of(b) } }
     }
     val h = hist ?: run { Spacer(Modifier.height(30.dp)); return }

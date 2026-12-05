@@ -37,6 +37,17 @@ object Updater {
     private const val API = "https://api.github.com/repos/$REPO/releases?per_page=10"
     const val RELEASES_PAGE = "https://github.com/$REPO/releases"
     private const val CHECK_EVERY_MS = 6 * 3600_000L
+    internal const val MAX_JSON_BYTES = 2 * 1024 * 1024
+    internal const val MAX_SUMS_BYTES = 64 * 1024
+    private const val MAX_REDIRECTS = 5
+    internal val ALLOWED_HOSTS = setOf(
+        "api.github.com",
+        "github.com",
+        "objects.githubusercontent.com",
+        "release-assets.githubusercontent.com",
+    )
+    private val SAFE_APK_NAME = Regex("^[A-Za-z0-9][A-Za-z0-9._-]*\\.apk$")
+    private val SHA256_HEX = Regex("^[0-9a-f]{64}$")
 
     private const val KEY_AUTO = "update_auto_check"
     private const val KEY_WIFI = "update_auto_download"
@@ -131,14 +142,20 @@ object Updater {
         scope.launch {
             state.value = State.Downloading(r, 0f, background)
             try {
+                val safeName = safeApkName(r.apkName) ?: throw IOException(tr("安装包文件名不安全"))
+                if (!isAllowedUpdateUrl(r.apkUrl)) throw IOException(tr("安装包下载地址不在允许列表中"))
                 val sums = r.sumsUrl ?: throw IOException(tr("这个版本没有附带校验文件"))
-                val want = sha256From(sums, r.apkName) ?: throw IOException(tr("校验文件里没有这个安装包"))
+                if (!isAllowedUpdateUrl(sums)) throw IOException(tr("校验文件下载地址不在允许列表中"))
+                val want = sha256From(sums, safeName) ?: throw IOException(tr("校验文件里没有这个安装包"))
                 val dir = File(app.cacheDir, "update").apply { mkdirs() }
-                dir.listFiles()?.forEach { if (!it.name.startsWith(r.apkName)) it.delete() }
-                val dest = File(dir, r.apkName)
+                val canonicalDir = dir.canonicalFile
+                dir.listFiles()?.forEach { if (!it.name.startsWith(safeName)) it.delete() }
+                val dest = File(dir, safeName)
+                if (dest.canonicalFile.parentFile != canonicalDir) throw IOException(tr("安装包路径不安全"))
                 if (!(dest.exists() && sha256(dest) == want)) {
                     dest.delete()
-                    val part = File(dir, r.apkName + ".part")
+                    val part = File(dir, "$safeName.part")
+                    if (part.canonicalFile.parentFile != canonicalDir) throw IOException(tr("安装包路径不安全"))
                     fetch(r.apkUrl, part) { p -> state.value = State.Downloading(r, p, background) }
                     if (sha256(part) != want) { part.delete(); throw IOException(tr("校验和不符，安装包不完整或被改动")) }
                     if (!part.renameTo(dest)) throw IOException(tr("无法保存安装包"))
@@ -195,22 +212,86 @@ object Updater {
         prompt.value = true
     }
 
-    // --- network -------------------------------------------------------------
+    // --- network & validation ------------------------------------------------
 
-    private fun open(url: String): HttpURLConnection =
-        (URL(url).openConnection() as HttpURLConnection).apply {
-            connectTimeout = 10_000
-            readTimeout = 20_000
-            setRequestProperty("User-Agent", "Spektralab-X/${BuildConfig.VERSION_NAME}")
+    internal fun safeApkName(raw: String): String? {
+        if (raw.isEmpty() || raw.length > 200 || '/' in raw || '\\' in raw || ".." in raw) return null
+        if (!SAFE_APK_NAME.matches(raw)) return null
+        return raw
+    }
+
+    internal fun isAllowedUpdateUrl(raw: String): Boolean {
+        val uri = runCatching { java.net.URI(raw.trim()) }.getOrNull() ?: return false
+        if (!uri.scheme.equals("https", ignoreCase = true)) return false
+        if (uri.userInfo != null) return false
+        val host = uri.host?.lowercase(java.util.Locale.ROOT)?.trimEnd('.') ?: return false
+        if (host !in ALLOWED_HOSTS) return false
+        if (uri.port != -1 && uri.port != 443) return false
+        return true
+    }
+
+    internal fun readBoundedUtf8(input: java.io.InputStream, maxBytes: Int, label: String): String {
+        val out = java.io.ByteArrayOutputStream()
+        val buf = ByteArray(8192)
+        var total = 0
+        while (true) {
+            val n = input.read(buf)
+            if (n < 0) break
+            total += n
+            if (total > maxBytes) throw IOException("$label exceeds $maxBytes bytes")
+            out.write(buf, 0, n)
         }
+        return out.toString(Charsets.UTF_8.name())
+    }
+
+    internal fun parseSha256FromSums(sumsText: String, apkName: String): String? =
+        sumsText.lineSequence().firstNotNullOfOrNull { line ->
+            val parts = line.trim().split(Regex("\\s+"), limit = 2)
+            if (parts.size == 2 && parts[1].removePrefix("*") == apkName) {
+                parts[0].lowercase(java.util.Locale.ROOT).takeIf(SHA256_HEX::matches)
+            } else null
+        }
+
+    private fun openConnected(
+        initialUrl: String,
+        headers: Map<String, String> = emptyMap(),
+    ): HttpURLConnection {
+        var current = initialUrl
+        for (hop in 0..MAX_REDIRECTS) {
+            if (!isAllowedUpdateUrl(current)) throw IOException("Blocked update URL: $current")
+            val conn = (URL(current).openConnection() as HttpURLConnection).apply {
+                instanceFollowRedirects = false
+                connectTimeout = 10_000
+                readTimeout = 20_000
+                setRequestProperty("User-Agent", "Spektralab-X/${BuildConfig.VERSION_NAME}")
+                for ((k, v) in headers) setRequestProperty(k, v)
+            }
+            val code = try {
+                conn.responseCode
+            } catch (e: Exception) {
+                conn.disconnect()
+                throw e
+            }
+            if (code in setOf(301, 302, 303, 307, 308)) {
+                val location = conn.getHeaderField("Location")
+                conn.disconnect()
+                if (location.isNullOrBlank()) throw IOException("HTTP $code without Location")
+                current = URL(URL(current), location).toString()
+                continue
+            }
+            return conn
+        }
+        throw IOException("Too many redirects")
+    }
 
     /** The highest-versioned published release with an arm64 APK, or null. */
     private fun latest(): Release? {
-        val c = open(API)
-        c.setRequestProperty("Accept", "application/vnd.github+json")
+        val c = openConnected(API, mapOf("Accept" to "application/vnd.github+json"))
         try {
             if (c.responseCode != 200) throw IOException("HTTP ${c.responseCode}")
-            val list = JSONArray(c.inputStream.bufferedReader().use { it.readText() })
+            if (c.contentLengthLong > MAX_JSON_BYTES) throw IOException("releases JSON exceeds $MAX_JSON_BYTES bytes")
+            val text = c.inputStream.use { readBoundedUtf8(it, MAX_JSON_BYTES, "releases JSON") }
+            val list = JSONArray(text)
             var best: Release? = null
             for (i in 0 until list.length()) {
                 val o = list.getJSONObject(i)
@@ -221,13 +302,20 @@ object Updater {
                 for (j in 0 until assets.length()) {
                     val a = assets.getJSONObject(j)
                     val n = a.optString("name")
-                    if (n.endsWith(".apk") && n.contains("arm64-v8a")) apk = a
-                    if (n == "SHA256SUMS") sums = a.optString("browser_download_url")
+                    val url = a.optString("browser_download_url")
+                    if (n.endsWith(".apk") && n.contains("arm64-v8a") &&
+                        safeApkName(n) != null && isAllowedUpdateUrl(url)) {
+                        apk = a
+                    }
+                    if (n == "SHA256SUMS" && isAllowedUpdateUrl(url)) sums = url
                 }
                 val a = apk ?: continue
+                val apkName = safeApkName(a.optString("name")) ?: continue
+                val apkUrl = a.optString("browser_download_url").takeIf(::isAllowedUpdateUrl) ?: continue
+                val pageUrl = o.optString("html_url").takeIf(::isAllowedUpdateUrl) ?: RELEASES_PAGE
                 val r = Release(
-                    o.optString("tag_name").removePrefix("v"), o.optString("body").trim(), o.optString("html_url"),
-                    a.optString("name"), a.optString("browser_download_url"), a.optLong("size"), sums,
+                    o.optString("tag_name").removePrefix("v"), o.optString("body").trim(), pageUrl,
+                    apkName, apkUrl, a.optLong("size"), sums,
                 )
                 if (best == null || compareVersions(r.version, best.version) > 0) best = r
             }
@@ -236,21 +324,20 @@ object Updater {
     }
 
     private fun sha256From(url: String, name: String): String? {
-        val c = open(url)
+        val c = openConnected(url)
         try {
             if (c.responseCode != 200) throw IOException("HTTP ${c.responseCode}")
-            return c.inputStream.bufferedReader().readLines().firstNotNullOfOrNull { line ->
-                val parts = line.trim().split(Regex("\\s+"), limit = 2)
-                if (parts.size == 2 && parts[1].removePrefix("*") == name) parts[0].lowercase() else null
-            }
+            if (c.contentLengthLong > MAX_SUMS_BYTES) throw IOException("SHA256SUMS exceeds $MAX_SUMS_BYTES bytes")
+            val text = c.inputStream.use { readBoundedUtf8(it, MAX_SUMS_BYTES, "SHA256SUMS") }
+            return parseSha256FromSums(text, name)
         } finally { c.disconnect() }
     }
 
     /** Download to [part], resuming what an earlier attempt left there. */
     private fun fetch(url: String, part: File, progress: (Float) -> Unit) {
         val have = if (part.exists()) part.length() else 0L
-        val c = open(url)
-        if (have > 0) c.setRequestProperty("Range", "bytes=$have-")
+        val headers = if (have > 0) mapOf("Range" to "bytes=$have-") else emptyMap()
+        val c = openConnected(url, headers)
         try {
             val code = c.responseCode
             val append = code == 206
@@ -333,17 +420,37 @@ class UpdateReceiver : BroadcastReceiver() {
 }
 
 /**
- * Orders release versions: "0.1.19-alpha" > "0.1.18-alpha"; for the same
- * numbers, alpha < beta < rc < no suffix, then compare the stage's numeric
- * components (beta < beta2 == beta.2 < beta10). Ignore leading "v" and build metadata.
+ * Orders release versions across both suffix-stage ("0.3.03-alpha", "v0.3.03-alpha.2",
+ * "v0.2.00-alpha-8") and prefix-stage ("alpha v0.3.03", "beta v1.0.0", "rc2 v1.2.0")
+ * formats: for the same numbers, alpha < beta < rc < no stage, then compare the
+ * stage's numeric components (beta < beta2 == beta.2 < beta10). Ignores leading "v"
+ * and "+build" metadata.
  */
+private val PREFIX_STAGE_VERSION = Regex(
+    "^(?i)(alpha|beta|rc)(?:[.\\s-]?(\\d+(?:[.-]\\d+)*))?\\s+[vV]?(\\d+(?:\\.\\d+)*)(?:-(.+))?$"
+)
+
 internal fun compareVersions(a: String, b: String): Int {
     fun split(v: String): Pair<List<Int>, String> {
-        val s = v.trim().removePrefix("v").substringBefore('+')
+        val clean = v.trim().substringBefore('+').trim()
+        PREFIX_STAGE_VERSION.matchEntire(clean)?.let { m ->
+            val stage = m.groupValues[1].lowercase(java.util.Locale.ROOT)
+            val stageNum = m.groupValues[2]
+            val nums = m.groupValues[3].split('.').map { it.toIntOrNull() ?: 0 }
+            val extra = m.groupValues[4].lowercase(java.util.Locale.ROOT)
+            val fullStage = when {
+                stageNum.isNotEmpty() && extra.isNotEmpty() -> "$stage.$stageNum.$extra"
+                stageNum.isNotEmpty() -> "$stage.$stageNum"
+                extra.isNotEmpty() -> "$stage.$extra"
+                else -> stage
+            }
+            return nums to fullStage
+        }
+        val s = clean.removePrefix("v").removePrefix("V")
         val dash = s.indexOf('-')
         val num = if (dash < 0) s else s.substring(0, dash)
         val suffix = if (dash < 0) "" else s.substring(dash + 1)
-        return num.split('.').map { it.toIntOrNull() ?: 0 } to suffix.lowercase()
+        return num.split('.').map { it.toIntOrNull() ?: 0 } to suffix.lowercase(java.util.Locale.ROOT)
     }
     fun rank(s: String) = when {
         s.isEmpty() -> 3
@@ -360,9 +467,9 @@ internal fun compareVersions(a: String, b: String): Int {
     val stageOrder = rank(sa).compareTo(rank(sb))
     if (stageOrder != 0) return stageOrder
     fun stageNumbers(s: String): List<Int> {
-        val match = Regex("^(?:alpha|beta|rc)(?:[.-]?(\\d+(?:\\.\\d+)*))?$").matchEntire(s)
+        val match = Regex("^(?:alpha|beta|rc)(?:[.-]?(\\d+(?:[.-]\\d+)*))?$").matchEntire(s)
         val numbers = match?.groupValues?.get(1).orEmpty()
-        return if (numbers.isEmpty()) emptyList() else numbers.split('.').map { it.toIntOrNull() ?: 0 }
+        return if (numbers.isEmpty()) emptyList() else numbers.split('.', '-').map { it.toIntOrNull() ?: 0 }
     }
     val qa = stageNumbers(sa)
     val qb = stageNumbers(sb)

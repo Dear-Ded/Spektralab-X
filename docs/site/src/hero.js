@@ -49,11 +49,11 @@ export function hero(root, { reduced, onReady }) {
   const img = root.querySelector('[data-hero-img]');
   const canvas = root.querySelector('[data-hero-gl]');
   const done = () => { root.classList.add('is-ready'); onReady?.(); };
-  if (reduced) { done(); return { tick() {} }; }
+  if (reduced) { done(); return { tick() { return false; } }; }
 
   let renderer;
   try { renderer = new WebGLRenderer({ canvas, antialias: false, alpha: false, powerPreference: 'high-performance' }); }
-  catch { done(); return { tick() {} }; }
+  catch { done(); return { tick() { return false; } }; }
   renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
 
   const u = {
@@ -64,10 +64,12 @@ export function hero(root, { reduced, onReady }) {
   scene.add(new Mesh(new PlaneGeometry(2, 2), new ShaderMaterial({ vertexShader: vert, fragmentShader: frag, uniforms: u })));
   const cam = new OrthographicCamera(-1, 1, 1, -1, 0, 1);
 
+  let dirty = true;
   const size = () => {
     const w = root.clientWidth, h = root.clientHeight;
     renderer.setSize(w, h, false);
     u.uView.value.set(w, h);
+    dirty = true;
   };
   addEventListener('resize', size);
   size();
@@ -76,6 +78,7 @@ export function hero(root, { reduced, onReady }) {
   addEventListener('pointermove', e => {
     if (e.pointerType !== 'mouse') return;
     target.set((e.clientX / innerWidth - 0.5) * 2, (e.clientY / innerHeight - 0.5) * -2);
+    dirty = true;
   }, { passive: true });
 
   let t0 = 0, started = false, ready = false, visible = true;
@@ -112,14 +115,19 @@ export function hero(root, { reduced, onReady }) {
   const even = x => x < 0 ? 0 : x > 1 ? 1 : x * x * (3 - 2 * x);
   return {
     tick(now) {
-      if (!started || !visible || !u.uTex.value) return;
+      if (!started || !visible || !u.uTex.value) return false;
       const t = (now - t0) / 1000;
+      const developing = t < 4.2;
+      const moving = u.uPointer.value.distanceToSquared(target) > 1e-5;
+      if (!developing && !moving && !dirty) return false;
+      dirty = false;
       u.uIn.value = ease(t / 0.9);
       u.uDev.value = even((t - 0.6) / 3.4);
       u.uTime.value = t;
       u.uPointer.value.lerp(target, 0.05);
       if (!ready && t > 2.6) { ready = true; done(); }
       renderer.render(scene, cam);
+      return developing || moving;
     },
   };
 }

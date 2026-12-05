@@ -66,4 +66,26 @@ inline std::string jni_modified_utf8(std::string_view text) {
     return out;
 }
 
+inline std::string utf16_to_utf8(const uint16_t* chars, size_t len) {
+    if (!chars || len == 0) return {};
+    std::string out;
+    out.reserve(len);
+    for (size_t i = 0; i < len;) {
+        const uint16_t u0 = chars[i++];
+        if (u0 >= 0xd800 && u0 <= 0xdbff) {
+            if (i < len && chars[i] >= 0xdc00 && chars[i] <= 0xdfff) {
+                const uint32_t cp = 0x10000u + ((uint32_t(u0 - 0xd800) << 10) | uint32_t(chars[i++] - 0xdc00));
+                append_utf8_unit(out, cp);
+            } else {
+                out += '?';
+            }
+        } else if (u0 >= 0xdc00 && u0 <= 0xdfff) {
+            out += '?';
+        } else {
+            append_utf8_unit(out, u0);
+        }
+    }
+    return out;
+}
+
 } // namespace spk::android

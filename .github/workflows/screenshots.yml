@@ -69,7 +69,7 @@ jobs:
       # One unzipped PNG, so it opens in the browser from the run page.
       - name: Upload contact sheet
         id: sheet
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@v4
         with:
           path: app/build/outputs/contact-sheet.png
           archive: false

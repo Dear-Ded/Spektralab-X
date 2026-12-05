@@ -1,0 +1,27 @@
+Subject: Backport Fujifilm X-E5 coefficient lookup to CameraLibRaw
+Upstream: 0799cf7320b4c2bdf0b09cdf84f79619fd7f86cf (SpektraLab)
+
+Android already uses CameraLibRaw for metadata, custom WB and full decoding;
+no desktop host changes are required. Keep LibRaw 0.22.2 and DNG handling.
+
+--- a/engine/src/io/raw_camera.hpp
++++ b/engine/src/io/raw_camera.hpp
+@@ -224,10 +224,13 @@
+     int adobe_coeff(unsigned make, const char* model, int internal_only = 0) override {
+-        if (make != LIBRAW_CAMERAMAKER_Fujifilm || !model ||
+-            (std::strcmp(model, "GFX100RF") && std::strcmp(model, "GFX 100RF")))
++        if (make != LIBRAW_CAMERAMAKER_Fujifilm || !model ||
++            imgdata.idata.colors != 3 || imgdata.idata.dng_version)
+             return LibRaw::adobe_coeff(make, model, internal_only);
+-        if (imgdata.idata.colors != 3 || imgdata.idata.dng_version)
+-            return LibRaw::adobe_coeff(make, model, internal_only);
+-        return LibRaw::adobe_coeff(make, "GFX 100 II", internal_only);
++        if (!std::strcmp(model, "GFX100RF") || !std::strcmp(model, "GFX 100RF"))
++            return LibRaw::adobe_coeff(make, "GFX 100 II", internal_only);
++        // LibRaw a9a14b1970d1 records identical X-E5 and X-H2 coefficients and levels.
++        if (!std::strcmp(model, "X-E5"))
++            return LibRaw::adobe_coeff(make, "X-H2", internal_only);
++        return LibRaw::adobe_coeff(make, model, internal_only);
+     }
+ 
+ private:

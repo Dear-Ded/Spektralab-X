@@ -2,6 +2,7 @@ package com.dearded.spektralab
 
 import android.graphics.Bitmap
 import android.media.MediaCodecList
+import android.media.MediaFormat
 import androidx.heifwriter.HeifWriter
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -27,13 +28,17 @@ object HeifExport {
      * A HEVC (or HEIC image) encoder this phone offers; 保存 lists HEIF only
      * then. Read once: the codec list does not change while the app runs.
      */
-    val available: Boolean by lazy {
-        runCatching {
-            MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.any { c ->
-                c.isEncoder && c.supportedTypes.any { it.equals("video/hevc", true) || it.equals("image/vnd.android.heic", true) }
+    val available: Boolean by lazy { isSupported() }
+
+    /** Whether this device offers a regular HEIC image or HEVC encoder. */
+    fun isSupported(): Boolean = runCatching {
+        MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.any { c ->
+            c.isEncoder && c.supportedTypes.any {
+                it.equals(MediaFormat.MIMETYPE_IMAGE_ANDROID_HEIC, ignoreCase = true) ||
+                    it.equals(MediaFormat.MIMETYPE_VIDEO_HEVC, ignoreCase = true)
             }
-        }.getOrDefault(false)
-    }
+        }
+    }.getOrDefault(false)
 
     /** IO. Encodes [bitmap] into [part] with [exif] (from [exifBlock]); throws on any failure. */
     fun encode(bitmap: Bitmap, part: File, exif: ByteArray?) {

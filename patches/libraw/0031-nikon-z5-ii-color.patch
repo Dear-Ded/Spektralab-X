@@ -1,0 +1,19 @@
+Subject: [PATCH] Backport Nikon Z 5 II color matrix
+
+LibRaw 4d9bd21acdf328c23479d71417e74c61def00040 adds the Z5_2 entry;
+e0fe10a58afa13265d91d99232848aa21806b7d2 supplies the current matrix.
+The compatible decode path already opens the tested NEF. This patch does
+not add the newer HE/HE* decoder. LibRaw LGPL-2.1/CDDL-1.0.
+
+diff --git a/src/tables/colordata.cpp b/src/tables/colordata.cpp
+--- a/src/tables/colordata.cpp
++++ b/src/tables/colordata.cpp
+@@ -1034,6 +1034,8 @@
+     { LIBRAW_CAMERAMAKER_Nikon, "Z 50", 0, 0,
+       { 11640,-4829,-1079,-5107,13006,2325,-972,1711,7380 } },
++    { LIBRAW_CAMERAMAKER_Nikon, "Z5_2", 0, 0,
++      { 13133, -5542, -1280, -4325, 12543, 1972, 34, 792, 7662 } },
+     { LIBRAW_CAMERAMAKER_Nikon, "Z 5", 0, 0,
+       { 8695,-2558,-648,-5015,12711,2575,-1279,2215,7514 } },
+     { LIBRAW_CAMERAMAKER_Nikon, "Z6_3", 0, 0, // no space after 'Z' !
+       { 11206, -4286,  -941, -4879, 12847,  2251,  -745,  1654,  7374 } },

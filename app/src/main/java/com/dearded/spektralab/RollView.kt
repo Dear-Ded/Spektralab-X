@@ -332,7 +332,7 @@ private fun Scrubber(count: Int, current: Int, onJump: (Int) -> Unit) {
     var last by remember { mutableStateOf(-1) }
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
         Canvas(
-            Modifier.fillMaxWidth().height(32.dp)
+            Modifier.fillMaxWidth().height(48.dp)
                 .semantics { contentDescription = tr("第 {0} 格，共 {1} 格", current + 1, count) }
                 .pointerInput(count) {
                     fun indexAt(x: Float) = ((x / size.width) * count).toInt().coerceIn(0, count - 1)
@@ -347,9 +347,10 @@ private fun Scrubber(count: Int, current: Int, onJump: (Int) -> Unit) {
                 },
         ) {
             val step = size.width / count
+            val band = 32.dp.toPx().coerceAtMost(size.height)
             for (k in 0 until count) {
                 val on = k == current
-                val h = if (on) size.height * 0.8f else if (k % 5 == 0) size.height * 0.5f else size.height * 0.32f
+                val h = if (on) band * 0.8f else if (k % 5 == 0) band * 0.5f else band * 0.32f
                 val x = step * k + step / 2
                 drawLine(
                     if (on) Palette.Accent else Palette.OnSurfaceSoft.copy(alpha = 0.6f),
