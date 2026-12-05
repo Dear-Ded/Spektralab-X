@@ -81,8 +81,9 @@ private val FilmBase = Color(0xFF0E0D0C)
 /** Light through a sprocket hole on the light table: a neutral grey, never the accent. */
 private val SprocketLight = Color(0xFF6A6A72)
 
-/** An undeveloped frame is shown in black and white, by Compose, without the engine (appendix D). */
-private val Undeveloped = ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(0f) })
+/** C-41 orange-mask negative & B&W silver negative filters for viewing raw film strips on the LightBox. */
+private val C41NegativeFilter = ColorFilter.colorMatrix(ColorMatrix(c41NegativeMatrixValues()))
+private val BwNegativeFilter = ColorFilter.colorMatrix(ColorMatrix(bwNegativeMatrixValues()))
 
 /**
  * One roll (docs/UI.md appendix D): a horizontal 35 mm strip that snaps the
@@ -104,6 +105,7 @@ fun RollView(
 ) {
     // Back is LightTableNav's SeekBack: it scrubs this page back to the roll list (UI2.md 3.8).
     var contact by rememberSaveable { mutableStateOf(false) }
+    val (negativeFilm, toggleFilmMode) = rememberLightBoxFilmMode()
     // The frame at the strip's centre; the contact sheet and the actions use it too.
     var current by rememberSaveable(roll.id) { mutableStateOf(0) }
     val frames = roll.frames
@@ -114,9 +116,9 @@ fun RollView(
     Box(Modifier.fillMaxSize().background(Palette.Background)) {
         Box(Modifier.fillMaxSize().padding(top = top, bottom = bottom)) {
             if (contact) {
-                ContactSheet(table, roll, onOpen = { i -> current = i; onOpen(frames, i) })
+                ContactSheet(table, roll, negativeFilm, onOpen = { i -> current = i; onOpen(frames, i) })
             } else {
-                Strip(table, roll, start = at, onCentre = { current = it }, onOpen = { i -> onOpen(frames, i) })
+                Strip(table, roll, negativeFilm, toggleFilmMode, start = at, onCentre = { current = it }, onOpen = { i -> onOpen(frames, i) })
             }
         }
         TableHead(
@@ -162,6 +164,11 @@ fun RollView(
                 options = listOf(tr("片条"), tr("印样")), selected = if (contact) 1 else 0,
                 modifier = Modifier.width(132.dp),
             ) { i -> contact = i == 1 }
+            SelectPill(
+                selected = negativeFilm,
+                onClick = toggleFilmMode,
+                label = { Text(if (negativeFilm) tr("原胶片") else tr("彩色胶片")) },
+            )
             QuietButton(tr("比较风格")) { table.compare(frames[at]) }
             QuietButton(tr("复制调整")) { table.copyLook(frames[at]) }
         }
@@ -191,7 +198,15 @@ private fun ExportButton(onRoll: () -> Unit, onContactSheet: () -> Unit) {
 
 
 @Composable
-private fun Strip(table: LightTableViewModel, roll: Roll, start: Int, onCentre: (Int) -> Unit, onOpen: (Int) -> Unit) {
+private fun Strip(
+    table: LightTableViewModel,
+    roll: Roll,
+    negativeFilm: Boolean,
+    onToggleFilmMode: () -> Unit,
+    start: Int,
+    onCentre: (Int) -> Unit,
+    onOpen: (Int) -> Unit,
+) {
     val frames = roll.frames
     val view = LocalView.current
     val scope = rememberCoroutineScope()
@@ -218,7 +233,13 @@ private fun Strip(table: LightTableViewModel, roll: Roll, start: Int, onCentre: 
         val sidePad = (maxWidth - 38.dp - imageH * 1.5f) / 2
         val boxH = minOf(maxHeight - 110.dp, imageH + 44.dp + 150.dp)
         Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center) {
-            LightBox(lit, toggleLight, Modifier.fillMaxWidth().padding(horizontal = 10.dp).height(boxH)) {
+            LightBox(
+                on = lit,
+                onToggle = toggleLight,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp).height(boxH),
+                negativeFilm = negativeFilm,
+                onToggleFilmMode = onToggleFilmMode,
+            ) {
                 LazyRow(
                     state = list,
                     flingBehavior = rememberSnapFlingBehavior(list, SnapPosition.Center),
@@ -227,7 +248,7 @@ private fun Strip(table: LightTableViewModel, roll: Roll, start: Int, onCentre: 
                 ) {
                     itemsIndexed(frames, key = { _, f -> f.id }, contentType = { _, _ -> "frame" }) { i, f ->
                         StripFrame(
-                            table, roll, f, i, imageH, lit,
+                            table, roll, f, i, imageH, lit, negativeFilm,
                             Modifier.drum {
                                 val info = list.layoutInfo
                                 val it = info.visibleItemsInfo.firstOrNull { v -> v.index == i } ?: return@drum null
@@ -263,23 +284,39 @@ private fun Strip(table: LightTableViewModel, roll: Roll, start: Int, onCentre: 
  */
 @Composable
 private fun StripFrame(
-    table: LightTableViewModel, roll: Roll, f: Frame, index: Int, imageH: Dp, lit: Boolean, modifier: Modifier,
-    priority: () -> Int, onClick: () -> Unit,
+    table: LightTableViewModel, roll: Roll, f: Frame, index: Int, imageH: Dp, lit: Boolean, negativeFilm: Boolean,
+    modifier: Modifier, priority: () -> Int, onClick: () -> Unit,
 ) {
     val wide = f.landscape
     val gateW = if (wide) imageH * 1.5f else imageH * 0.75f
     val px = with(LocalDensity.current) { maxOf(gateW, imageH).roundToPx() }
-    // On the lit box the positive's rebate is black and the light comes through its print and holes.
-    val ink = if (lit) EdgeLit else roll.process.color
+    val isBwRoll = roll.process == FilmProcess.BW
+    val rebateBg = when {
+        negativeFilm && isBwRoll -> if (lit) SilverNegativeRebateLit else SilverNegativeRebateDark
+        negativeFilm -> if (lit) NegativeRebateLit else NegativeRebateDark
+        lit -> RebateBlack
+        else -> FilmBase
+    }
+    val ink = when {
+        negativeFilm && isBwRoll -> if (lit) SilverNegativeEdgeInkLit else FilmProcess.BW.color
+        negativeFilm -> if (lit) NegativeEdgeInkLit else FilmProcess.C41.color
+        lit -> EdgeLit
+        else -> roll.process.color
+    }
+    val gateBg = when {
+        negativeFilm && isBwRoll -> SilverNegativeRebateDark
+        negativeFilm -> NegativeRebateDark
+        else -> Color.Black
+    }
     Column(
-        modifier.width(gateW + 4.dp).background(if (lit) RebateBlack else FilmBase)
+        modifier.width(gateW + 4.dp).background(rebateBg)
             .clickable(onClick = onClick)
             .semantics { contentDescription = tr("第 {0} 格，", frameNumber(index)) + describe(f) },
     ) {
         EdgeText(if (index % 2 == 1 || index == 0) roll.edgeModel else "", "", ink)
         Sprockets(holes = if (wide) 8 else 4, lit)
-        Box(Modifier.fillMaxWidth().height(imageH).padding(horizontal = 2.dp).background(Color.Black)) {
-            FrameImage(table, f, px, priority, ContentScale.Crop)
+        Box(Modifier.fillMaxWidth().height(imageH).padding(horizontal = 2.dp).background(gateBg)) {
+            FrameImage(table, f, px, priority, ContentScale.Crop, negativeFilm = negativeFilm, bwRoll = isBwRoll)
             FrameMarks(f, selected = false)
         }
         Sprockets(holes = if (wide) 8 else 4, lit)
@@ -310,17 +347,33 @@ private fun Sprockets(holes: Int, lit: Boolean) {
     }
 }
 
-/** The frame as the light table shows it: through its own film once developed (idle path), else in black and white. */
+/**
+ * The frame on the light table: in 彩色胶片 mode shows its developed colour print (or full-colour
+ * original when unedited); in 原胶片 mode shows the physical C-41 orange-mask negative (or silver B&W negative).
+ */
 @Composable
-private fun FrameImage(table: LightTableViewModel, f: Frame, px: Int, priority: () -> Int, scale: ContentScale) {
+private fun FrameImage(
+    table: LightTableViewModel,
+    f: Frame,
+    px: Int,
+    priority: () -> Int,
+    scale: ContentScale,
+    negativeFilm: Boolean = false,
+    bwRoll: Boolean = false,
+) {
     val plain by rememberThumbnail(f, px)
     val edit by rememberSidecarEdit(table.store, f)
-    val developed by rememberFilmThumb(f, edit, px, priority)
-    val b = developed ?: plain ?: return
+    val developed by rememberFilmThumb(f, if (negativeFilm) null else edit, px, priority)
+    val b = (if (negativeFilm) plain else (developed ?: plain)) ?: return
     val image = remember(b) { b.asImageBitmap() }
+    val filter = when {
+        !negativeFilm -> null
+        bwRoll -> BwNegativeFilter
+        else -> C41NegativeFilter
+    }
     Image(
         image, contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = scale,
-        colorFilter = if (!f.edited) Undeveloped else null,
+        colorFilter = filter,
         alpha = if (f.pick < 0) 0.4f else 1f,
     )
 }
@@ -366,9 +419,11 @@ private fun Scrubber(count: Int, current: Int, onJump: (Int) -> Unit) {
 
 /** The roll as a 6-column contact sheet (UI.md 2.9), each cell numbered as on the strip. */
 @Composable
-private fun ContactSheet(table: LightTableViewModel, roll: Roll, onOpen: (Int) -> Unit) {
+private fun ContactSheet(table: LightTableViewModel, roll: Roll, negativeFilm: Boolean, onOpen: (Int) -> Unit) {
     val grid = rememberLazyGridState()
-    BoxWithConstraints(Modifier.fillMaxSize().background(FilmBase)) {
+    val isBwRoll = roll.process == FilmProcess.BW
+    val sheetBg = if (negativeFilm) (if (isBwRoll) SilverNegativeRebateDark else NegativeRebateDark) else FilmBase
+    BoxWithConstraints(Modifier.fillMaxSize().background(sheetBg)) {
         val cell = (maxWidth - 8.dp * 2 - 4.dp * 5) / 6
         val px = with(LocalDensity.current) { cell.roundToPx() }
         LazyVerticalGrid(
@@ -382,9 +437,12 @@ private fun ContactSheet(table: LightTableViewModel, roll: Roll, onOpen: (Int) -
                 Column(Modifier.clickable { onOpen(i) }.semantics { contentDescription = tr("第 {0} 格，", frameNumber(i)) + describe(f) }) {
                     Box(Modifier.fillMaxWidth().aspectRatio(1.5f).clip(RoundedCornerShape(2.dp)).background(Color.Black)) {
                         FrameImage(table, f, px, { abs(i - grid.firstVisibleItemIndex) },
-                            if (f.landscape) ContentScale.Crop else ContentScale.Fit)
+                            if (f.landscape) ContentScale.Crop else ContentScale.Fit,
+                            negativeFilm = negativeFilm, bwRoll = isBwRoll)
                     }
-                    Text(frameNumber(i), style = EdgeType, color = roll.process.color, modifier = Modifier.fillMaxWidth(),
+                    Text(frameNumber(i), style = EdgeType,
+                        color = if (negativeFilm && !isBwRoll) FilmProcess.C41.color else roll.process.color,
+                        modifier = Modifier.fillMaxWidth(),
                         textAlign = TextAlign.Center)
                 }
             }

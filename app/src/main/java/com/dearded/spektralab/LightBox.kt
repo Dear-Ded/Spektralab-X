@@ -2,14 +2,22 @@ package com.dearded.spektralab
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.clickable
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -49,6 +57,8 @@ import kotlin.math.sin
 
 /** Settings key: the light box is lit (default true). */
 internal const val LIGHT_BOX = "light_box"
+/** Settings key: view strip on the light box as original negative (true) vs colour positive (false, default). */
+internal const val LIGHT_BOX_NEGATIVE = "light_box_negative"
 
 /** The panel's light, middle to edge. Brighter than any white in the film, as a light box is. */
 internal val PanelLight = Color(0xFFF6F2EA)
@@ -59,6 +69,51 @@ internal val RebateBlack = Color(0xFF050505)
 /** The edge print with the light through it. */
 internal val EdgeLit = Color(0xFFF3ECDD)
 
+/** Translucent C-41 orange-mask acetate film base when backlit vs unlit on the desk. */
+internal val NegativeRebateLit = Color(0xFFC87941)
+internal val NegativeRebateDark = Color(0xFF2B180C)
+/** Pre-exposed latent edge markings developed into dark dye against the backlit orange base. */
+internal val NegativeEdgeInkLit = Color(0xFF2B1508)
+/** Translucent silver-halide triacetate base for B&W negatives on the lit box vs unlit desk. */
+internal val SilverNegativeRebateLit = Color(0xFFBDC2C8)
+internal val SilverNegativeRebateDark = Color(0xFF202226)
+internal val SilverNegativeEdgeInkLit = Color(0xFF1A1C1E)
+
+/**
+ * 4x5 ColorMatrix (0..255 translation units) mapping positive RGB to C-41 colour negative
+ * under its integral orange coupler mask: `out = (1 - in) * Mask + Base`.
+ */
+internal fun c41NegativeMatrixValues(): FloatArray = floatArrayOf(
+    -0.92f, 0f, 0f, 0f, 244.8f,
+    0f, -0.58f, 0f, 0f, 153.0f,
+    0f, 0f, -0.34f, 0f, 89.25f,
+    0f, 0f, 0f, 1f, 0f,
+)
+
+/** 4x5 ColorMatrix mapping positive RGB to silver-gelatin B&W negative on triacetate base. */
+internal fun bwNegativeMatrixValues(): FloatArray {
+    val kr = -0.2126f * 0.90f
+    val kg = -0.7152f * 0.90f
+    val kb = -0.0722f * 0.90f
+    val off = 0.94f * 255f
+    return floatArrayOf(
+        kr, kg, kb, 0f, off,
+        kr, kg, kb, 0f, off,
+        kr, kg, kb, 0f, off,
+        0f, 0f, 0f, 1f, 0f,
+    )
+}
+
+/** Pure pixel evaluation of a 4x5 Android/Compose ColorMatrix on 0..255 RGB triples (for JVM tests). */
+internal fun applyColorMatrix255(m: FloatArray, r: Int, g: Int, b: Int): Triple<Int, Int, Int> {
+    fun ch(row: Int): Int {
+        val o = row * 5
+        val v = m[o] * r + m[o + 1] * g + m[o + 2] * b + m[o + 4]
+        return kotlin.math.round(v).toInt().coerceIn(0, 255)
+    }
+    return Triple(ch(0), ch(1), ch(2))
+}
+
 @Composable
 internal fun rememberLightBox(): Pair<Boolean, () -> Unit> {
     val prefs = LocalContext.current.getSharedPreferences("settings", 0)
@@ -67,7 +122,21 @@ internal fun rememberLightBox(): Pair<Boolean, () -> Unit> {
 }
 
 @Composable
-internal fun LightBox(on: Boolean, onToggle: () -> Unit, modifier: Modifier = Modifier, content: @Composable BoxScope.() -> Unit) {
+internal fun rememberLightBoxFilmMode(): Pair<Boolean, () -> Unit> {
+    val prefs = LocalContext.current.getSharedPreferences("settings", 0)
+    var neg by remember { mutableStateOf(prefs.getBoolean(LIGHT_BOX_NEGATIVE, false)) }
+    return neg to { neg = !neg; prefs.edit().putBoolean(LIGHT_BOX_NEGATIVE, neg).apply() }
+}
+
+@Composable
+internal fun LightBox(
+    on: Boolean,
+    onToggle: () -> Unit,
+    modifier: Modifier = Modifier,
+    negativeFilm: Boolean? = null,
+    onToggleFilmMode: (() -> Unit)? = null,
+    content: @Composable BoxScope.() -> Unit,
+) {
     val view = androidx.compose.ui.platform.LocalView.current
     val bezel = RoundedCornerShape(16.dp)
     val panel = RoundedCornerShape(9.dp)
@@ -102,6 +171,53 @@ internal fun LightBox(on: Boolean, onToggle: () -> Unit, modifier: Modifier = Mo
                 },
             contentAlignment = Alignment.Center,
         ) { content() }
+        // Film stock view toggle on bottom-left of bezel: 原胶片 (negative) <-> 彩色胶片 (positive)
+        if (negativeFilm != null && onToggleFilmMode != null) {
+            Box(
+                Modifier.align(Alignment.BottomStart).padding(start = 10.dp, bottom = 6.dp)
+                    .height(48.dp)
+                    .clip(RoundedCornerShape(24.dp))
+                    .clickable(role = Role.Switch) {
+                        Feedback.play(view, Cue.Tab)
+                        onToggleFilmMode()
+                    }
+                    .semantics {
+                        contentDescription = if (negativeFilm) tr("切换为彩色胶片") else tr("切换为原胶片")
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                Row(
+                    Modifier.height(34.dp)
+                        .clip(RoundedCornerShape(17.dp))
+                        .background(
+                            if (on) Color(0xFF1F1E1B).copy(alpha = 0.78f)
+                            else Color(0xFF262421).copy(alpha = 0.90f)
+                        )
+                        .border(
+                            1.dp,
+                            if (negativeFilm) Color(0xFFD98748).copy(alpha = 0.75f)
+                            else Color.White.copy(alpha = 0.22f),
+                            RoundedCornerShape(17.dp),
+                        )
+                        .padding(horizontal = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center,
+                ) {
+                    Box(
+                        Modifier.size(7.dp).background(
+                            if (negativeFilm) Color(0xFFE08846) else Color(0xFF6ED49E),
+                            CircleShape,
+                        )
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        if (negativeFilm) tr("原胶片") else tr("彩色胶片"),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = Color(0xFFF3EFE6),
+                    )
+                }
+            }
+        }
         // the touch switch, in the bezel's corner (48 dp target around 40 dp button)
         Box(
             Modifier.align(Alignment.BottomEnd).padding(6.dp).size(48.dp).clip(CircleShape)

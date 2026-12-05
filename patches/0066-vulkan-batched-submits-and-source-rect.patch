@@ -1,4 +1,4 @@
-Batched Vulkan compute command buffer submission (default 16, orphan-fence safe)
+Batched Vulkan compute command buffer submission (Android default 16, orphan-fence safe)
 and bounded GPU source sub-rectangle readback for 1:1 Loupe & tiled high-res export.
 
 diff --git a/engine/src/gpu/vulkan_gpu.cpp b/engine/src/gpu/vulkan_gpu.cpp
@@ -15,7 +15,7 @@ diff --git a/engine/src/gpu/vulkan_gpu.cpp b/engine/src/gpu/vulkan_gpu.cpp
              save_pipeline_cache();
              if (pipeline_cache_) vkDestroyPipelineCache(device_, pipeline_cache_, nullptr);
              destroy_buffer(&upload_staging_);
-@@ -329,9 +332,120 @@
+@@ -329,9 +332,125 @@
          if (result != VK_SUCCESS) { error = vk_error("vkCreateCommandPool", result); return false; }
          create_inline_ring();
          create_pipeline_cache();
@@ -29,7 +29,11 @@ diff --git a/engine/src/gpu/vulkan_gpu.cpp b/engine/src/gpu/vulkan_gpu.cpp
 +    // batch first via submit_sync. Timed-out batches mark batch_orphaned_ so
 +    // pooled/deferred buffers remain alive until the fence signals.
 +    void configure_batching() {
++#if defined(__ANDROID__)
 +        uint32_t want = 16;
++#else
++        uint32_t want = 0;
++#endif
 +        if (const char* v = std::getenv("SPEKTRAFILM_VULKAN_BATCH"); v && *v) {
 +            char* end = nullptr;
 +            const unsigned long n = std::strtoul(v, &end, 10);
@@ -38,6 +42,7 @@ diff --git a/engine/src/gpu/vulkan_gpu.cpp b/engine/src/gpu/vulkan_gpu.cpp
 +            if (n > 64) want = 64;
 +            else want = uint32_t(n);
 +        }
++        if (want < 2) return;
 +        VkFenceCreateInfo fence{};
 +        fence.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
 +        if (vkCreateFence(device_, &fence, nullptr, &batch_fence_) != VK_SUCCESS) {
@@ -136,7 +141,7 @@ diff --git a/engine/src/gpu/vulkan_gpu.cpp b/engine/src/gpu/vulkan_gpu.cpp
      // Android: compiled compute pipelines kept across launches. The file is
      // SPEKTRAFILM_VULKAN_PIPELINE_CACHE (the app names it per app version, in
      // its cache directory). It is wrapped in a header of our own -- device
-@@ -688,6 +802,7 @@
+@@ -688,6 +807,7 @@
          // before changing how the buffer is reclaimed. Membership is checked
          // before dereferencing a pointer that might belong to another backend.
          std::lock_guard<std::mutex> dispatch_lock(dispatch_mutex_);
@@ -144,7 +149,7 @@ diff --git a/engine/src/gpu/vulkan_gpu.cpp b/engine/src/gpu/vulkan_gpu.cpp
          std::lock_guard<std::mutex> lock(buffers_mutex_);
          if (!b || std::find(buffers_.begin(), buffers_.end(), b) == buffers_.end()) return false;
          if (b->persistent || b->refs != 1 || b->bytes != bytes || b->requested_bytes != bytes)
-@@ -721,8 +836,7 @@
+@@ -721,8 +841,7 @@
          if (b->refs <= 0) { ++audit_.over_releases; return; }
          if (--b->refs == 0 && b->persistent) {
              buffers_.erase(std::remove(buffers_.begin(), buffers_.end(), b), buffers_.end());
@@ -154,7 +159,7 @@ diff --git a/engine/src/gpu/vulkan_gpu.cpp b/engine/src/gpu/vulkan_gpu.cpp
          }
      }
      void* contents(Buffer* b) override { return b ? b->mapped : nullptr; }
-@@ -867,27 +981,31 @@
+@@ -867,27 +986,31 @@
          // A request waiting for the queue must observe a loss recorded by its
          // previous owner before rewriting the mapped inline ring.
          if (!device_usable(error)) return false;
@@ -192,7 +197,7 @@ diff --git a/engine/src/gpu/vulkan_gpu.cpp b/engine/src/gpu/vulkan_gpu.cpp
              pool_create.poolSizeCount = 1;
              pool_create.pPoolSizes = &pool_size;
              const VkResult created = vkCreateDescriptorPool(device_, &pool_create, nullptr, &descriptor_pool_);
-@@ -909,7 +1027,7 @@
+@@ -909,7 +1032,7 @@
          result = vkAllocateDescriptorSets(device_, &set_alloc, &set);
          if (result != VK_SUCCESS) {
              error = vk_error("vkAllocateDescriptorSets", result);
@@ -201,7 +206,7 @@ diff --git a/engine/src/gpu/vulkan_gpu.cpp b/engine/src/gpu/vulkan_gpu.cpp
              return false;
          }
          std::vector<VkWriteDescriptorSet> writes(args.size());
-@@ -924,7 +1042,7 @@
+@@ -924,7 +1047,7 @@
          }
          vkUpdateDescriptorSets(device_, uint32_t(writes.size()), writes.data(), 0, nullptr);
  
@@ -210,7 +215,7 @@ diff --git a/engine/src/gpu/vulkan_gpu.cpp b/engine/src/gpu/vulkan_gpu.cpp
                  device_barrier(command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                                 VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
                  vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline->pipeline);
-@@ -941,13 +1059,26 @@
+@@ -941,13 +1064,26 @@
                                         0, sizeof base, &base);
                      vkCmdDispatch(command, uint32_t((count + spec->workgroup - 1) / spec->workgroup), 1, 1);
                  }
@@ -240,7 +245,7 @@ diff --git a/engine/src/gpu/vulkan_gpu.cpp b/engine/src/gpu/vulkan_gpu.cpp
      void* texture(Buffer* buffer, uint32_t width, uint32_t height,
                    uint32_t row_stride_px, std::string& error) override {
          if (!buffer || width == 0 || height == 0 || row_stride_px < width ||
-@@ -1011,6 +1142,7 @@
+@@ -1011,6 +1147,7 @@
          BackendMemoryStats out;
          out.available = true;
          for (const Buffer* b : buffers_) out.buffer_allocation_bytes += b->allocation_bytes;
@@ -248,7 +253,7 @@ diff --git a/engine/src/gpu/vulkan_gpu.cpp b/engine/src/gpu/vulkan_gpu.cpp
          out.upload_staging_allocation_bytes = upload_staging_.allocation_bytes;
          out.read_staging_allocation_bytes = read_staging_.allocation_bytes;
          out.inline_ring_allocation_bytes = inline_ring_.allocation_bytes;
-@@ -1020,6 +1152,7 @@
+@@ -1020,6 +1157,7 @@
          // All submissions finish under this mutex, so no command can still
          // name these buffers. Image buffers and the argument ring stay intact.
          std::lock_guard<std::mutex> lock(dispatch_mutex_);
@@ -256,7 +261,7 @@ diff --git a/engine/src/gpu/vulkan_gpu.cpp b/engine/src/gpu/vulkan_gpu.cpp
          const uint64_t freed = upload_staging_.allocation_bytes + read_staging_.allocation_bytes;
          destroy_buffer(&upload_staging_);
          destroy_buffer(&read_staging_);
-@@ -1029,6 +1162,7 @@
+@@ -1029,6 +1167,7 @@
          // Match transfer/dispatch lock order. Every queue submission is
          // synchronous, so owning this lock also makes staging safe to destroy.
          std::lock_guard<std::mutex> dispatch_lock(dispatch_mutex_);
@@ -264,7 +269,7 @@ diff --git a/engine/src/gpu/vulkan_gpu.cpp b/engine/src/gpu/vulkan_gpu.cpp
          if (keep_bytes == 0) save_pipeline_cache();
          std::lock_guard<std::mutex> lock(buffers_mutex_);
          size_t total = 0, freed = 0;
-@@ -1060,6 +1194,7 @@
+@@ -1060,6 +1199,7 @@
          // Match trim_pool's lock order; every submission completes before the
          // dispatch lock is released. Staging and persistent storage stay put.
          std::lock_guard<std::mutex> dispatch_lock(dispatch_mutex_);
@@ -272,7 +277,7 @@ diff --git a/engine/src/gpu/vulkan_gpu.cpp b/engine/src/gpu/vulkan_gpu.cpp
          std::lock_guard<std::mutex> lock(buffers_mutex_);
          size_t freed = 0;
          for (auto it = buffers_.begin(); it != buffers_.end();) {
-@@ -1082,6 +1217,7 @@
+@@ -1082,6 +1222,7 @@
  
      using Clock = std::chrono::steady_clock;
      static constexpr size_t kMaxStagingBytes = size_t(64) * 1024 * 1024;
@@ -280,7 +285,7 @@ diff --git a/engine/src/gpu/vulkan_gpu.cpp b/engine/src/gpu/vulkan_gpu.cpp
      // Android: the inline-argument ring. The widest dispatch passes well under
      // 1 KiB of inline bytes; a dispatch that would not fit uses staging.
      static constexpr size_t kInlineRingBytes = size_t(64) * 1024;
-@@ -1125,6 +1261,7 @@
+@@ -1125,6 +1266,7 @@
      template <typename Record>
      bool submit_sync(Record&& record, const char* operation, std::string& error) {
          if (!device_usable(error)) return false;
@@ -288,7 +293,7 @@ diff --git a/engine/src/gpu/vulkan_gpu.cpp b/engine/src/gpu/vulkan_gpu.cpp
          VkCommandBufferAllocateInfo allocate_info{};
          allocate_info.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
          allocate_info.commandPool = command_pool_;
-@@ -1277,7 +1414,10 @@
+@@ -1277,7 +1419,10 @@
              error = "invalid Vulkan buffer size";
              return {};
          }
@@ -300,7 +305,7 @@ diff --git a/engine/src/gpu/vulkan_gpu.cpp b/engine/src/gpu/vulkan_gpu.cpp
          // Check under the pool lock before creating or reusing a buffer.
          // release() and trim_pool() remain available for session cleanup.
          if (!device_usable(error)) return {};
-@@ -1288,7 +1428,7 @@
+@@ -1288,7 +1433,7 @@
                  Buffer* b = *it;
                  if (bytes >= (size_t(1) << 20) && !b->persistent && b->refs == 0 && b->bytes > bytes &&
                      b->bytes - bytes > std::max(bytes, size_t(64) << 20)) {
@@ -309,7 +314,7 @@ diff --git a/engine/src/gpu/vulkan_gpu.cpp b/engine/src/gpu/vulkan_gpu.cpp
                  } else ++it;
              }
              Buffer* best = nullptr;
-@@ -1321,6 +1461,13 @@
+@@ -1321,6 +1466,13 @@
          bool memory_pressure = false;
          if (!create_buffer(*b, error, false, false, &memory_pressure)) {
              if (!memory_pressure) return {};
@@ -323,7 +328,7 @@ diff --git a/engine/src/gpu/vulkan_gpu.cpp b/engine/src/gpu/vulkan_gpu.cpp
              // Already under buffers_mutex_. Synchronous submissions and zero
              // references make these blocks safe to reclaim. Keep live images,
              // persistent caches and transfer staging intact for recovery.
-@@ -1582,6 +1729,13 @@
+@@ -1582,6 +1734,13 @@
      Buffer upload_staging_;
      Buffer read_staging_;
      Buffer inline_ring_;   // Android: guarded by dispatch_mutex_; mapped == nullptr when unused
@@ -337,7 +342,6 @@ diff --git a/engine/src/gpu/vulkan_gpu.cpp b/engine/src/gpu/vulkan_gpu.cpp
      size_t staging_chunk_bytes_ = kMaxStagingBytes;
      bool transfer_timings_ = false;
      std::vector<Buffer*> buffers_;
-
 diff --git a/engine/src/pipeline/view.hpp b/engine/src/pipeline/view.hpp
 --- a/engine/src/pipeline/view.hpp
 +++ b/engine/src/pipeline/view.hpp
@@ -353,7 +357,6 @@ diff --git a/engine/src/pipeline/view.hpp b/engine/src/pipeline/view.hpp
  // Host-worker safe point: release unused device scratch and transfer staging,
  // without invalidating any source, negative or finished print. Returns only
  // device-pool bytes (staging has its own Vulkan diagnostic accounting).
-
 diff --git a/engine/src/pipeline/engine.cpp b/engine/src/pipeline/engine.cpp
 --- a/engine/src/pipeline/engine.cpp
 +++ b/engine/src/pipeline/engine.cpp

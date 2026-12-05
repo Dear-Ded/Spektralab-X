@@ -3,8 +3,6 @@ package com.dearded.spektralab
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
-import android.graphics.ColorMatrix
-import android.graphics.ColorMatrixColorFilter
 import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.RectF
@@ -225,9 +223,7 @@ object RollContactSheet {
         canvas.drawRect(gate, Paint().apply { color = 0xFF000000.toInt() })
         val src = thumb?.let { if (it.config == Bitmap.Config.HARDWARE) it.copy(Bitmap.Config.ARGB_8888, false) else it } ?: return
         try {
-            val paint = Paint(Paint.FILTER_BITMAP_FLAG).apply {
-                if (!developed) colorFilter = ColorMatrixColorFilter(ColorMatrix().apply { setSaturation(0f) })
-            }
+            val paint = Paint(Paint.FILTER_BITMAP_FLAG)
             canvas.save()
             canvas.clipRect(gate)
             // A landscape frame fills the gate; an upright one stands in it whole, as on the strip.

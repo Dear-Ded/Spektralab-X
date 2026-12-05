@@ -168,4 +168,26 @@ class P2FeaturesTest {
         assertTrue(FrameStore.isCoveredByHeldGrants(childUri, held))
         assertFalse(FrameStore.isCoveredByHeldGrants(otherUri, held))
     }
+
+    @Test
+    fun `LightBox C-41 and BW negative matrices invert tones with authentic film base masks`() {
+        val c41 = c41NegativeMatrixValues()
+        // Unexposed shadow (0, 0, 0) -> warm C-41 orange film base (R > G > B)
+        val (br, bg, bb) = applyColorMatrix255(c41, 0, 0, 0)
+        assertTrue("Expected warm orange base, got ($br, $bg, $bb)", br > 230 && bg in 140..170 && bb in 75..105)
+        assertTrue(br > bg && bg > bb)
+
+        // Bright sky highlight (255, 255, 255) -> dense dark negative dye
+        val (hr, hg, hb) = applyColorMatrix255(c41, 255, 255, 255)
+        assertTrue("Expected dense dark highlight, got ($hr, $hg, $hb)", hr < 20 && hg < 15 && hb < 10)
+
+        // B&W negative matrix produces strictly achromatic inverted silver densities
+        val bw = bwNegativeMatrixValues()
+        val (sr, sg, sb) = applyColorMatrix255(bw, 30, 120, 210)
+        assertEquals(sr, sg)
+        assertEquals(sg, sb)
+        val (darkR, _, _) = applyColorMatrix255(bw, 240, 240, 240)
+        val (lightR, _, _) = applyColorMatrix255(bw, 10, 10, 10)
+        assertTrue(lightR > darkR)
+    }
 }

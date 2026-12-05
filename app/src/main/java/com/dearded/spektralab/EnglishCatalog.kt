@@ -1672,5 +1672,9 @@ internal object EnglishCatalog {
         "监听目录「{0}」暂无新照片" to "No new photos in watched folder '{0}'",
         "目录扫描失败：{0}" to "Folder scan failed: {0}",
         "已取消目录自动入卷" to "Stopped watching folder",
+        "原胶片" to "Original negative",
+        "彩色胶片" to "Colour positive",
+        "切换为彩色胶片" to "Switch to colour positive",
+        "切换为原胶片" to "Switch to original negative",
     )
 }
