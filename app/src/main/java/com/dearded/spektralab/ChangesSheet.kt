@@ -39,6 +39,8 @@ internal class EditorNav {
     var adjustSeg by mutableIntStateOf(0)
     /** 调整 shows the darkroom assistant in place of its controls (Assistant.kt). */
     var assistant by mutableStateOf(false)
+    /** Unified non-occluding 暗房助手 workbench docked in the bottom panel. */
+    var workbench by mutableStateOf(false)
 }
 
 internal val LocalEditorNav = staticCompositionLocalOf { EditorNav() }

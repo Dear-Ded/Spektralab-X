@@ -326,12 +326,18 @@ fun UserLibrarySection(vm: EditorViewModel) {
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris: List<Uri> ->
         ImportRequests.add(uris)
     }
+    val pickQrCard = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri: Uri? ->
+        if (uri != null) ImportRequests.add(listOf(uri))
+    }
     Text(
-        tr("支持 .spklook、.cube、Lightroom 预设等。"),
+        tr("支持 .spklook、配方分享卡二维码、.cube、Lightroom 预设等。"),
         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         TextButton(onClick = { pick.launch(arrayOf("*/*")) }) { Text(tr("导入…")) }
+        TextButton(onClick = {
+            pickQrCard.launch(androidx.activity.result.PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+        }) { Text(tr("扫码配方卡")) }
         TextButton(onClick = { sharing = true }, enabled = ui.hasImage) { Text(tr("分享当前风格")) }
     }
     for (s in styles) {

@@ -4,6 +4,7 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.ImageDecoder
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -11,6 +12,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -25,14 +27,17 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -51,82 +56,205 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import com.dearded.spektralab.advisor.director.DarkroomRecipeV4Parser
 import com.dearded.spektralab.advisor.director.DirectorStrip
+import com.dearded.spektralab.advisor.director.EditDiffSummary
 import com.dearded.spektralab.advisor.director.MultimodalDirectorClient
+import com.dearded.spektralab.advisor.director.OfflinePromptInterpreter
 import com.dearded.spektralab.advisor.director.OnDeviceOpticalAnalyzer
 import com.dearded.spektralab.advisor.director.OpticalAnalysis
 import com.dearded.spektralab.advisor.director.ReferenceColorMatcher
 import com.dearded.spektralab.advisor.director.ReferenceMatchResult
+import com.dearded.spektralab.advisor.director.SmartFixEngine
+import com.dearded.spektralab.advisor.director.SmartFixKind
+import com.dearded.spektralab.advisor.preferences.AestheticTwin
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.util.Locale
 import kotlin.math.roundToInt
 
 /**
- * Spektra AI Director ("端云双擎 · 多模态 AI 光谱暗房大脑"):
- * 1. Instant `<25 ms` on-device Zone System + illuminant + semantic spatial anchor telemetry & 1-Tap Auto Printer Lights.
- * 2. 3-Strip Darkroom Contact Sheet (offline physical baseline + optional cloud VLM multimodal refinement + `0%..150%` strength dial).
- * 3. Multimodal Reference Photo Film Deconstruction (3D Oklab Sliced Optimal Transport -> physical film/paper + `.spklook` export).
+ * Inline, non-occluding Darkroom Assistant panel embedded directly inside the editor's
+ * bottom control drawer so the user always sees the full photo while testing strips,
+ * toggling context-aware local fixes, matching reference photos, or refining with
+ * multi-turn natural-language instructions (offline + optional cloud VLM).
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun SpektraDirectorSheet(
+internal fun DarkroomWorkbenchPanel(
     ui: UiState,
     vm: EditorViewModel,
+    enabled: Boolean,
     preview: suspend (Edit) -> Bitmap?,
     onOpenSettings: () -> Unit,
-    onDismiss: () -> Unit,
+    onClose: () -> Unit,
 ) {
     val context = LocalContext.current
     val view = LocalView.current
     val scope = rememberCoroutineScope()
     val runtimeState by vm.assistantRuntime.state.collectAsState()
-    val cloudConfigured = runtimeState.requestSelection != null
+    val selection = runtimeState.requestSelection
+    val cloudConfigured = selection != null
 
-    val baseEdit = remember(ui.previewSource) { ui.edit }
-    var mode by rememberSaveable { mutableIntStateOf(0) } // 0 = 三联试条 & 校色, 1 = 参考图拆解
+    var baseEdit by remember(ui.previewSource) { mutableStateOf(ui.edit) }
+    var mode by rememberSaveable { mutableIntStateOf(0) } // 0 = 智能试冲, 1 = 参考图仿色, 2 = 文字微调
     var analysis by remember(ui.previewSource) { mutableStateOf<OpticalAnalysis?>(null) }
     var strips by remember(ui.previewSource) { mutableStateOf<List<DirectorStrip>>(emptyList()) }
-    var selectedStripIdx by rememberSaveable { mutableIntStateOf(0) }
-    var strengthPct by rememberSaveable { mutableIntStateOf(100) }
-    var overallCritique by rememberSaveable { mutableStateOf("") }
-    var cloudBrief by rememberSaveable { mutableStateOf("") }
-    var sendVision by rememberSaveable { mutableStateOf(false) }
-    var cloudBusy by remember { mutableStateOf(false) }
-    var statusMsg by remember { mutableStateOf<String?>(null) }
+    var suggestedFixes by remember(ui.previewSource) { mutableStateOf<List<SmartFixKind>>(emptyList()) }
+    var activeFixes by remember(ui.previewSource) { mutableStateOf<Set<SmartFixKind>>(emptySet()) }
+    var selectedStripIdx by rememberSaveable(ui.previewSource) { mutableIntStateOf(-1) }
+    var strengthPct by rememberSaveable(ui.previewSource) { mutableIntStateOf(100) }
+    var photoReading by rememberSaveable(ui.previewSource) { mutableStateOf("") }
+    var showingOriginal by remember { mutableStateOf(false) }
 
     // Reference photo match state
     var refThumb by remember { mutableStateOf<Bitmap?>(null) }
     var refMatch by remember { mutableStateOf<ReferenceMatchResult?>(null) }
     var refStrengthPct by rememberSaveable { mutableIntStateOf(100) }
+    var protectSkin by rememberSaveable { mutableStateOf(true) }
     var refBusy by remember { mutableStateOf(false) }
 
-    // Run <25ms on-device optical analysis as soon as sheet opens
+    // Natural-language multi-turn refinement state (works 100% offline, plus optional cloud upgrade)
+    var promptText by rememberSaveable { mutableStateOf("") }
+    var promptDraft by remember(ui.previewSource) { mutableStateOf<Edit?>(null) }
+    var promptUndoStack by remember(ui.previewSource) { mutableStateOf<List<Edit>>(emptyList()) }
+    var promptTurns by remember(ui.previewSource) { mutableStateOf<List<String>>(emptyList()) }
+    var sendVision by rememberSaveable { mutableStateOf(false) }
+    var cloudBusy by remember { mutableStateOf(false) }
+    var statusMsg by remember { mutableStateOf<String?>(null) }
+
+    val twin = remember(context) { AestheticTwin.of(context) }
+
+    // Sync baseEdit if the user triggers Undo / Redo / Reset from the top bar while workbench is open.
+    LaunchedEffect(ui.edit) {
+        if (ui.edit != baseEdit) {
+            baseEdit = ui.edit
+            selectedStripIdx = -1
+            activeFixes = emptySet()
+            refMatch = null
+            promptDraft = null
+            promptUndoStack = emptyList()
+            promptTurns = emptyList()
+            showingOriginal = false
+            vm.previewOverride(null)
+        }
+    }
+
+    fun closeClean() {
+        vm.previewOverride(null)
+        onClose()
+    }
+
+    BackHandler(onBack = ::closeClean)
+    DisposableEffect(Unit) {
+        onDispose { vm.previewOverride(null) }
+    }
+
+    // Run <25ms local light & colour reading as soon as the panel opens
     val sourceBitmap = ui.before ?: ui.image
     LaunchedEffect(sourceBitmap, ui.previewSource) {
         val bmp = sourceBitmap ?: return@LaunchedEffect
         if (bmp.isRecycled) return@LaunchedEffect
         val computed = withContext(Dispatchers.Default) {
             val an = OnDeviceOpticalAnalyzer.analyzeBitmap(bmp)
-            val three = OnDeviceOpticalAnalyzer.buildOfflineThreeStrips(an, baseEdit, ui.catalog)
-            an to three
+            val autoStrip = OnDeviceOpticalAnalyzer.buildAutoCorrectionStrip(an, baseEdit, ui.catalog)
+            val baseThree = OnDeviceOpticalAnalyzer.buildOfflineThreeStrips(an, baseEdit, ui.catalog)
+            val personal = twin.buildPersonalStrip(an, baseEdit, ui.catalog, title = tr("常用偏好"))
+            val allStrips = buildList {
+                add(autoStrip)
+                if (personal != null) add(personal)
+                addAll(baseThree)
+            }
+            val fixes = SmartFixEngine.suggestFixes(an)
+            Triple(an, allStrips, fixes to OnDeviceOpticalAnalyzer.describeInPlainWords(an))
         }
         analysis = computed.first
+        suggestedFixes = computed.third.first
         if (strips.isEmpty()) {
             strips = computed.second
-            overallCritique = String.format(
-                Locale.ROOT,
-                tr("端侧测光：动态范围 %.1f 档 · 中灰 %.0f%% · 识别锚点 %d 处"),
-                computed.first.dynamicRangeStops,
-                computed.first.medianLuma * 100.0,
-                computed.first.anchors.size,
-            )
+            photoReading = computed.third.second
         }
+    }
+
+    fun composeStripAndFixes(): Edit? {
+        val strip = strips.getOrNull(selectedStripIdx)
+        val an = analysis
+        if (strip == null && activeFixes.isEmpty()) return null
+        val afterStrip = if (strip != null) {
+            DarkroomRecipeV4Parser.interpolateEdit(baseEdit, strip.edit, strengthPct, ui.catalog)
+        } else baseEdit
+        return if (activeFixes.isNotEmpty() && an != null) {
+            SmartFixEngine.applyFixes(afterStrip, activeFixes, an, ui.catalog)
+        } else afterStrip
+    }
+
+    fun activePreviewEdit(): Edit? = when (mode) {
+        0 -> composeStripAndFixes()
+        1 -> refMatch?.let { matched ->
+            DarkroomRecipeV4Parser.interpolateEdit(baseEdit, matched.edit, refStrengthPct, ui.catalog)
+        }
+        else -> promptDraft
+    }
+
+    val currentPreview = activePreviewEdit()
+    val hasActivePreview = currentPreview != null
+
+    fun shareRecipeCardFrom(finalEdit: Edit, title: String) {
+        scope.launch {
+            twin.observe(finalEdit, ui.catalog)
+            vm.previewOverride(null)
+            vm.update(finalEdit)
+            val cardFile = vm.createRecipeShareCardFile(title)
+            if (cardFile != null) {
+                val shareUri = FileProvider.getUriForFile(context, "${context.packageName}.share", cardFile)
+                val send = Intent(Intent.ACTION_SEND).apply {
+                    type = "image/jpeg"
+                    putExtra(Intent.EXTRA_STREAM, shareUri)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                context.startActivity(Intent.createChooser(send, tr("分享胶片配方卡")))
+            }
+        }
+    }
+
+    fun exportLookFrom(finalEdit: Edit, filenameHint: String) {
+        scope.launch {
+            twin.observe(finalEdit, ui.catalog)
+            vm.previewOverride(null)
+            vm.update(finalEdit)
+            val file = vm.exportLook(filenameHint)
+            if (file != null) {
+                val shareUri = FileProvider.getUriForFile(context, "${context.packageName}.share", file)
+                val send = Intent(Intent.ACTION_SEND).apply {
+                    type = "application/octet-stream"
+                    putExtra(Intent.EXTRA_STREAM, shareUri)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                context.startActivity(Intent.createChooser(send, tr("导出 .spklook 风格")))
+            }
+        }
+    }
+
+    fun runOfflinePrompt(instruction: String) {
+        val trimmed = instruction.trim()
+        if (trimmed.isEmpty()) return
+        val working = promptDraft ?: baseEdit
+        val res = OfflinePromptInterpreter.interpret(trimmed, working, analysis, ui.catalog)
+        if (!res.matched) {
+            statusMsg = tr("没听懂这句指令，可以试试“再暖一点、压暗天空、日系清透、王家卫夜景或换 Portra 400”。")
+            return
+        }
+        statusMsg = null
+        showingOriginal = false
+        promptUndoStack = (promptUndoStack + working).takeLast(10)
+        promptDraft = res.edit
+        promptTurns = (promptTurns + "$trimmed → ${res.summary}").takeLast(5)
+        promptText = ""
+        vm.previewOverride(res.edit)
+        Feedback.play(view, Cue.Pick)
     }
 
     val pickReferenceLauncher = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri: Uri? ->
@@ -134,6 +262,7 @@ internal fun SpektraDirectorSheet(
         val currentBmp = ui.before ?: ui.image ?: return@rememberLauncherForActivityResult
         refBusy = true
         statusMsg = null
+        showingOriginal = false
         scope.launch {
             try {
                 val (decodedRef, matched) = withContext(Dispatchers.IO) {
@@ -148,7 +277,13 @@ internal fun SpektraDirectorSheet(
                             )
                         }
                     }
-                    val res = ReferenceColorMatcher.matchBitmaps(bmp, currentBmp, baseEdit, ui.catalog)
+                    val res = ReferenceColorMatcher.matchBitmaps(
+                        reference = bmp,
+                        source = currentBmp,
+                        baseEdit = baseEdit,
+                        catalog = ui.catalog,
+                        protectSkin = protectSkin,
+                    )
                     bmp to res
                 }
                 refThumb?.recycle()
@@ -165,75 +300,97 @@ internal fun SpektraDirectorSheet(
         }
     }
 
-    fun dismissClean() {
-        vm.previewOverride(null)
-        onDismiss()
-    }
-
-    ModalBottomSheet(
-        onDismissRequest = ::dismissClean,
-        containerColor = Palette.PanelHigh,
-    ) {
-        Column(
-            Modifier.fillMaxWidth()
-                .heightIn(max = 600.dp)
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text(tr("AI 光谱暗房导演"), style = MaterialTheme.typography.titleMedium, color = Palette.OnSurface)
-                    if (overallCritique.isNotEmpty()) {
-                        Text(overallCritique, style = MaterialTheme.typography.bodySmall, color = Palette.OnSurfaceSoft)
-                    }
-                }
-                QuietButton(tr("模型设置")) {
-                    vm.previewOverride(null)
-                    onDismiss()
-                    onOpenSettings()
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(RowGap)) {
+        // Header: Back, title + plain photo reading, and 1-tap before/after toggle
+        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = ::closeClean, modifier = Modifier.size(44.dp).padding(end = 2.dp)) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = tr("返回"), tint = Palette.OnSurface)
+            }
+            Column(Modifier.weight(1f)) {
+                Text(tr("暗房助手"), style = MaterialTheme.typography.titleMedium, color = Palette.OnSurface, maxLines = 1)
+                if (photoReading.isNotEmpty()) {
+                    Text(
+                        photoReading,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Palette.OnSurfaceSoft,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
             }
-
-            Segmented(
-                options = listOf(tr("三联暗房试条"), tr("参考图拆解仿色")),
-                selected = mode,
-                enabled = !cloudBusy && !refBusy,
-            ) { next ->
-                mode = next
-                vm.previewOverride(null)
+            if (hasActivePreview) {
+                QuietButton(if (showingOriginal) tr("返回预览") else tr("对比原片"), enabled = enabled) {
+                    showingOriginal = !showingOriginal
+                    vm.previewOverride(if (showingOriginal) null else activePreviewEdit())
+                    Feedback.play(view, Cue.Tab)
+                }
+            } else if (mode == 2) {
+                QuietButton(tr("模型设置"), enabled = enabled) { onOpenSettings() }
             }
+        }
 
-            if (mode == 0) {
-                // 1-Tap Offline Auto Printer Lights
-                val an = analysis
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TonalButton(
-                        tr("一键离线自动校色冲印"),
-                        enabled = an != null && !cloudBusy,
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        val currentAn = analysis ?: return@TonalButton
-                        val balanced = OnDeviceOpticalAnalyzer.computeAutoPrinterLights(currentAn, baseEdit, ui.catalog)
-                        vm.previewOverride(null)
-                        vm.update(balanced)
-                        Feedback.play(view, Cue.Saved)
-                        vm.showMessage(tr("已完成离线校色与锚点遮挡冲印，可撤销"))
-                        onDismiss()
+        // Three clear, self-explanatory workflows
+        Segmented(
+            options = listOf(tr("智能试冲"), tr("参考图仿色"), tr("文字微调")),
+            selected = mode,
+            enabled = enabled && !cloudBusy && !refBusy,
+        ) { next ->
+            mode = next
+            showingOriginal = false
+            statusMsg = null
+            val nextPreview = when (next) {
+                0 -> composeStripAndFixes()
+                1 -> refMatch?.let { DarkroomRecipeV4Parser.interpolateEdit(baseEdit, it.edit, refStrengthPct, ui.catalog) }
+                else -> promptDraft
+            }
+            vm.previewOverride(nextPreview)
+        }
+
+        when (mode) {
+            0 -> {
+                // Context-aware local problem-fix chips detected on-device for THIS photo
+                if (suggestedFixes.isNotEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            tr("检测到可一键优化"),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Palette.OnSurfaceSoft,
+                        )
+                        PillRow {
+                            for (fix in suggestedFixes) {
+                                val on = fix in activeFixes
+                                SelectPill(
+                                    selected = on,
+                                    onClick = {
+                                        showingOriginal = false
+                                        activeFixes = if (on) activeFixes - fix else activeFixes + fix
+                                        vm.previewOverride(composeStripAndFixes())
+                                        Feedback.play(view, Cue.Detent)
+                                    },
+                                    label = { Text(fix.label) },
+                                    enabled = enabled && !cloudBusy,
+                                )
+                            }
+                        }
                     }
                 }
 
-                // 3-Strip Darkroom Contact Sheet
+                if (!hasActivePreview) {
+                    Hint(tr("点选下方小样即可在上方照片实时预览，调好浓淡后点「套用」。"))
+                }
+
                 if (strips.isNotEmpty()) {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
                         strips.forEachIndexed { idx, strip ->
                             val selected = idx == selectedStripIdx
                             val thumb by produceState<Bitmap?>(null, strip.edit, ui.previewSource) {
                                 value = preview(strip.edit)
                             }
                             Column(
-                                Modifier.weight(1f)
+                                Modifier.width(104.dp)
                                     .clip(Corners.m)
                                     .background(if (selected) Palette.PanelHighest else Palette.Panel)
                                     .border(
@@ -241,19 +398,17 @@ internal fun SpektraDirectorSheet(
                                         color = if (selected) Palette.Accent else Palette.OutlineSoft,
                                         shape = Corners.m,
                                     )
-                                    .clickable {
-                                        selectedStripIdx = idx
-                                        val previewEdit = DarkroomRecipeV4Parser.interpolateEdit(
-                                            baseEdit, strip.edit, strengthPct, ui.catalog
-                                        )
-                                        vm.previewOverride(previewEdit)
+                                    .clickable(enabled = enabled && !cloudBusy) {
+                                        showingOriginal = false
+                                        selectedStripIdx = if (selectedStripIdx == idx) -1 else idx
+                                        vm.previewOverride(composeStripAndFixes())
                                         Feedback.play(view, Cue.Pick)
                                     }
                                     .padding(6.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally,
                             ) {
                                 Box(
-                                    Modifier.fillMaxWidth().aspectRatio(1.15f).clip(Corners.s).background(Color(0xFF141413)),
+                                    Modifier.fillMaxWidth().aspectRatio(1.18f).clip(Corners.s).background(Color(0xFF141413)),
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     val bmp = thumb
@@ -267,9 +422,24 @@ internal fun SpektraDirectorSheet(
                                     } else {
                                         Text(strip.title, style = MaterialTheme.typography.labelSmall, color = Palette.OnSurfaceSoft)
                                     }
+                                    if (selected) {
+                                        Box(
+                                            Modifier.align(Alignment.TopEnd).padding(5.dp).size(18.dp)
+                                                .background(Palette.Accent, CircleShape),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Box(Modifier.size(6.dp).background(Palette.OnAccent, CircleShape))
+                                        }
+                                    }
                                 }
                                 Spacer(Modifier.height(6.dp))
-                                Text(strip.title, style = MaterialTheme.typography.labelMedium, color = Palette.OnSurface, maxLines = 1)
+                                Text(
+                                    strip.title,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                    color = Palette.OnSurface,
+                                    maxLines = 1,
+                                )
                                 Text(
                                     strip.subtitle.removePrefix("Kodak ").removePrefix("Fujifilm ").removePrefix("Ilford "),
                                     style = MaterialTheme.typography.labelSmall,
@@ -281,192 +451,409 @@ internal fun SpektraDirectorSheet(
                         }
                     }
 
-                    val activeStrip = strips.getOrNull(selectedStripIdx) ?: strips.first()
-                    Text(
-                        activeStrip.critique,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = Palette.OnSurface,
-                        modifier = Modifier.fillMaxWidth().clip(Corners.s).background(Palette.Panel).padding(10.dp),
-                    )
-
-                    LabeledSlider(
-                        tr("试条冲印浓度"),
-                        strengthPct.toDouble(),
-                        0.0,
-                        150.0,
-                        100.0,
-                        !cloudBusy,
-                        "%.0f%%",
-                    ) { v ->
-                        strengthPct = v.roundToInt().coerceIn(0, 150)
-                        val interpolated = DarkroomRecipeV4Parser.interpolateEdit(
-                            baseEdit, activeStrip.edit, strengthPct, ui.catalog
-                        )
-                        vm.previewOverride(interpolated)
-                    }
-
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        QuietButton(tr("还原对比"), enabled = !cloudBusy) {
-                            vm.previewOverride(null)
+                    val activeStrip = strips.getOrNull(selectedStripIdx)
+                    val combined = composeStripAndFixes()
+                    if (combined != null) {
+                        val diffTags = remember(baseEdit, combined, ui.catalog) {
+                            EditDiffSummary.describe(baseEdit, combined, ui.catalog)
                         }
-                        Spacer(Modifier.weight(1f))
-                        PrimaryButton(tr("应用此试条"), enabled = !cloudBusy) {
-                            val finalEdit = DarkroomRecipeV4Parser.interpolateEdit(
-                                baseEdit, activeStrip.edit, strengthPct, ui.catalog
-                            )
-                            vm.previewOverride(null)
-                            vm.update(finalEdit)
-                            Feedback.play(view, Cue.Saved)
-                            vm.showMessage(tr("已应用「{0}」暗房试条，可撤销", activeStrip.title))
-                            onDismiss()
-                        }
-                    }
-                }
-
-                // Cloud Multimodal VLM Refinement
-                GroupLabel(tr("云端多模态精调（可选）"))
-                if (!cloudConfigured) {
-                    Hint(tr("当前使用端侧物理光学引擎离线生成试条；配置云端多模态模型后可结合创作意图深度定制。"))
-                } else {
-                    OutlinedTextField(
-                        value = cloudBrief,
-                        onValueChange = { cloudBrief = it.take(240) },
-                        singleLine = true,
-                        enabled = !cloudBusy,
-                        colors = windowFieldColors(),
-                        modifier = Modifier.fillMaxWidth().windowField(),
-                        label = { Text(tr("导演意图（如：王家卫霓虹雨夜、富士空气感人像）")) },
-                    )
-                    SettingRow(
-                        tr("发送 768px 脱敏预览图给多模态模型"),
-                        sendVision,
-                        !cloudBusy,
-                        note = tr("内存中重采样并剥离全部 EXIF 与位置信息；关闭时仅发送测光与空间锚点参数。"),
-                    ) { sendVision = it }
-                    TonalButton(
-                        if (cloudBusy) tr("正在请求多模态暗房导演…") else tr("生成云端定制三联试条"),
-                        enabled = !cloudBusy && analysis != null,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        val curAn = analysis ?: return@TonalButton
-                        cloudBusy = true
-                        statusMsg = null
-                        scope.launch {
-                            try {
-                                val client = MultimodalDirectorClient(context)
-                                val recipe = client.generateThreeStrips(
-                                    analysis = curAn,
-                                    baseEdit = baseEdit,
-                                    catalog = ui.catalog,
-                                    userBrief = cloudBrief,
-                                    previewBitmap = ui.image ?: ui.before,
-                                    allowSendImage = sendVision,
-                                )
-                                strips = recipe.strips
-                                selectedStripIdx = 0
-                                strengthPct = 100
-                                if (recipe.overallCritique.isNotBlank()) {
-                                    overallCritique = recipe.overallCritique
+                        if (activeStrip != null || diffTags.isNotEmpty()) {
+                            Column(
+                                Modifier.fillMaxWidth().clip(Corners.m).background(Palette.Panel).padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                if (activeStrip != null) {
+                                    Text(
+                                        "${activeStrip.title} · ${activeStrip.subtitle}",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = Palette.Accent,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        activeStrip.critique,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = Palette.OnSurface,
+                                    )
                                 }
-                                vm.previewOverride(recipe.strips.first().edit)
-                                Feedback.play(view, Cue.Segment)
-                            } catch (e: Exception) {
-                                statusMsg = tr("云端生成失败：{0}", e.message ?: "error")
-                            } finally {
-                                cloudBusy = false
+                                if (diffTags.isNotEmpty()) {
+                                    RecipeDiffRow(diffTags)
+                                }
+                            }
+                        }
+
+                        if (activeStrip != null) {
+                            LabeledSlider(
+                                tr("冲印浓淡"),
+                                strengthPct.toDouble(),
+                                0.0,
+                                150.0,
+                                100.0,
+                                enabled && !cloudBusy,
+                                "%.0f%%",
+                                onDrag = vm::setInteracting,
+                            ) { v ->
+                                showingOriginal = false
+                                strengthPct = v.roundToInt().coerceIn(0, 150)
+                                vm.previewOverride(composeStripAndFixes())
+                            }
+                        }
+
+                        val applyTitle = activeStrip?.title ?: tr("局部优化")
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            QuietButton(tr("放弃预览"), enabled = enabled && !cloudBusy) {
+                                selectedStripIdx = -1
+                                activeFixes = emptySet()
+                                showingOriginal = false
+                                vm.previewOverride(null)
+                            }
+                            Spacer(Modifier.weight(1f))
+                            PrimaryButton(tr("套用「{0}」", applyTitle), enabled = enabled && !cloudBusy) {
+                                twin.observe(combined, ui.catalog)
+                                vm.previewOverride(null)
+                                vm.update(combined)
+                                Feedback.play(view, Cue.Saved)
+                                vm.showMessage(tr("已套用「{0}」，可随时撤销", applyTitle))
+                                onClose()
+                            }
+                        }
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            TonalButton(tr("分享配方卡"), enabled = enabled && !cloudBusy, modifier = Modifier.weight(1f)) {
+                                shareRecipeCardFrom(combined, applyTitle)
+                            }
+                            TonalButton(tr("存为 .spklook"), enabled = enabled && !cloudBusy, modifier = Modifier.weight(1f)) {
+                                exportLookFrom(combined, tr("试冲_{0}", activeStrip?.id ?: "fix"))
                             }
                         }
                     }
                 }
-            } else {
-                // Mode 1: Reference Photo Film Deconstruction (3D Sliced Optimal Transport)
-                Hint(tr("选择任意参考照片，端侧 3D 最优传输引擎将逆向拆解其胶片型号、印相滤色头、曲线与冷暖分离。"))
-                TonalButton(
-                    if (refBusy) tr("正在逆向拆解参考图色彩…") else tr("从相册选择参考照片"),
-                    enabled = !refBusy,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    pickReferenceLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                }
+            }
 
+            1 -> {
                 val matched = refMatch
-                if (matched != null) {
-                    Row(
-                        Modifier.fillMaxWidth()
-                            .clip(Corners.m)
-                            .background(Palette.Panel)
-                            .padding(10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                if (matched == null) {
+                    Hint(tr("选一张喜欢的样片或带白边的社交平台截图，自动匹配最接近的胶卷、相纸与冷暖色调。"))
+                    PrimaryButton(
+                        if (refBusy) tr("正在比对参考图色调…") else tr("从相册选择参考照片"),
+                        enabled = enabled && !refBusy,
+                        modifier = Modifier.fillMaxWidth(),
                     ) {
-                        refThumb?.takeIf { !it.isRecycled }?.let { bmp ->
-                            Image(
-                                bitmap = bmp.asImageBitmap(),
-                                contentDescription = tr("参考照片"),
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.size(64.dp).clip(RoundedCornerShape(8.dp)),
-                            )
+                        pickReferenceLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                    }
+                    SettingRow(
+                        tr("人像肤色保护"),
+                        protectSkin,
+                        enabled && !refBusy,
+                        note = tr("树林、冷青或夜景参考图套用到人像时，自动稳住自然肤色不发绿。"),
+                    ) { protectSkin = it }
+                } else {
+                    val interpolated = remember(baseEdit, matched.edit, refStrengthPct, ui.catalog) {
+                        DarkroomRecipeV4Parser.interpolateEdit(baseEdit, matched.edit, refStrengthPct, ui.catalog)
+                    }
+                    val diffTags = remember(baseEdit, interpolated, ui.catalog) {
+                        EditDiffSummary.describe(baseEdit, interpolated, ui.catalog)
+                    }
+                    Column(
+                        Modifier.fillMaxWidth().clip(Corners.m).background(Palette.Panel).padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            refThumb?.takeIf { !it.isRecycled }?.let { bmp ->
+                                Image(
+                                    bitmap = bmp.asImageBitmap(),
+                                    contentDescription = tr("参考照片"),
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.size(60.dp).clip(RoundedCornerShape(8.dp)),
+                                )
+                            }
+                            Column(Modifier.weight(1f)) {
+                                Text(tr("匹配胶卷与相纸"), style = MaterialTheme.typography.labelSmall, color = Palette.Accent)
+                                Text(matched.summary, style = MaterialTheme.typography.bodyMedium, color = Palette.OnSurface, maxLines = 2)
+                                val badges = buildList {
+                                    if (matched.skinProtected) add(tr("已启用人像肤色保护"))
+                                    if (matched.trimmedBorders) add(tr("已自动裁除截图白边"))
+                                }
+                                if (badges.isNotEmpty()) {
+                                    Text(badges.joinToString(" · "), style = MaterialTheme.typography.labelSmall, color = Palette.OnSurfaceSoft)
+                                }
+                            }
+                            QuietButton(tr("换一张"), enabled = enabled && !refBusy) {
+                                pickReferenceLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                            }
                         }
-                        Column(Modifier.weight(1f)) {
-                            Text(tr("匹配物理配方"), style = MaterialTheme.typography.labelSmall, color = Palette.Accent)
-                            Text(matched.summary, style = MaterialTheme.typography.bodyMedium, color = Palette.OnSurface)
+                        if (diffTags.isNotEmpty()) {
+                            RecipeDiffRow(diffTags)
                         }
                     }
 
                     LabeledSlider(
-                        tr("仿色强度"),
+                        tr("仿色浓淡"),
                         refStrengthPct.toDouble(),
                         0.0,
                         150.0,
                         100.0,
-                        !refBusy,
+                        enabled && !refBusy,
                         "%.0f%%",
+                        onDrag = vm::setInteracting,
                     ) { v ->
+                        showingOriginal = false
                         refStrengthPct = v.roundToInt().coerceIn(0, 150)
-                        val interpolated = DarkroomRecipeV4Parser.interpolateEdit(
-                            baseEdit, matched.edit, refStrengthPct, ui.catalog
-                        )
-                        vm.previewOverride(interpolated)
+                        val nextEdit = DarkroomRecipeV4Parser.interpolateEdit(baseEdit, matched.edit, refStrengthPct, ui.catalog)
+                        vm.previewOverride(nextEdit)
                     }
 
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        TonalButton(tr("存为 .spklook"), enabled = !refBusy) {
+                    SettingRow(
+                        tr("人像肤色保护"),
+                        protectSkin,
+                        enabled && !refBusy,
+                        note = tr("树林、冷青或夜景参考图套用到人像时，自动稳住自然肤色不发绿。"),
+                    ) { next ->
+                        protectSkin = next
+                        val bmp = refThumb
+                        val currentBmp = ui.before ?: ui.image
+                        if (bmp != null && !bmp.isRecycled && currentBmp != null && !currentBmp.isRecycled) {
                             scope.launch {
-                                val applied = DarkroomRecipeV4Parser.interpolateEdit(
-                                    baseEdit, matched.edit, refStrengthPct, ui.catalog
-                                )
-                                vm.previewOverride(null)
-                                vm.update(applied)
-                                val file = vm.exportLook(tr("AI仿色_{0}", matched.matchedFilmId))
-                                if (file != null) {
-                                    val shareUri = FileProvider.getUriForFile(context, "${context.packageName}.share", file)
-                                    val send = Intent(Intent.ACTION_SEND).apply {
-                                        type = "application/octet-stream"
-                                        putExtra(Intent.EXTRA_STREAM, shareUri)
-                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                    }
-                                    context.startActivity(Intent.createChooser(send, tr("导出 .spklook 风格")))
+                                val rematched = withContext(Dispatchers.Default) {
+                                    ReferenceColorMatcher.matchBitmaps(bmp, currentBmp, baseEdit, ui.catalog, protectSkin = next)
                                 }
+                                refMatch = rematched
+                                showingOriginal = false
+                                val nextEdit = DarkroomRecipeV4Parser.interpolateEdit(baseEdit, rematched.edit, refStrengthPct, ui.catalog)
+                                vm.previewOverride(nextEdit)
                             }
                         }
-                        Spacer(Modifier.weight(1f))
-                        PrimaryButton(tr("应用仿色配方"), enabled = !refBusy) {
-                            val finalEdit = DarkroomRecipeV4Parser.interpolateEdit(
-                                baseEdit, matched.edit, refStrengthPct, ui.catalog
-                            )
+                    }
+
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        QuietButton(tr("放弃"), enabled = enabled && !refBusy) {
+                            refMatch = null
+                            showingOriginal = false
                             vm.previewOverride(null)
-                            vm.update(finalEdit)
+                        }
+                        Spacer(Modifier.weight(1f))
+                        PrimaryButton(tr("套用仿色"), enabled = enabled && !refBusy) {
+                            twin.observe(interpolated, ui.catalog)
+                            vm.previewOverride(null)
+                            vm.update(interpolated)
                             Feedback.play(view, Cue.Saved)
-                            vm.showMessage(tr("已应用参考图胶片配方（{0}），可撤销", matched.summary))
-                            onDismiss()
+                            vm.showMessage(tr("已套用参考图色调（{0}），可随时撤销", matched.summary))
+                            onClose()
+                        }
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TonalButton(tr("分享配方卡"), enabled = enabled && !refBusy, modifier = Modifier.weight(1f)) {
+                            shareRecipeCardFrom(interpolated, matched.summary.substringBefore(" · "))
+                        }
+                        TonalButton(tr("存为 .spklook"), enabled = enabled && !refBusy, modifier = Modifier.weight(1f)) {
+                            exportLookFrom(interpolated, tr("参考仿色_{0}", matched.matchedFilmId))
                         }
                     }
                 }
             }
 
-            statusMsg?.let { msg ->
-                Text(msg, style = MaterialTheme.typography.bodySmall, color = Palette.Warning)
+            else -> {
+                // Multi-turn natural-language darkroom refinement: instant offline engine + optional cloud VLM
+                val chips = if (promptDraft == null) {
+                    listOf(
+                        tr("日系清透人像"),
+                        tr("王家卫霓虹夜"),
+                        tr("压暗天空高光"),
+                        tr("暖调复古胶片"),
+                        tr("黑白高反差"),
+                    )
+                } else {
+                    listOf(
+                        tr("再暖一点"),
+                        tr("再冷一点"),
+                        tr("亮一点"),
+                        tr("更通透"),
+                        tr("加高光光晕"),
+                        tr("颗粒更细腻"),
+                    )
+                }
+                PillRow {
+                    for (chip in chips) {
+                        SelectPill(
+                            selected = false,
+                            onClick = { runOfflinePrompt(chip) },
+                            label = { Text(chip) },
+                            enabled = enabled && !cloudBusy,
+                        )
+                    }
+                }
+
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    OutlinedTextField(
+                        value = promptText,
+                        onValueChange = { promptText = it.take(240) },
+                        singleLine = true,
+                        enabled = enabled && !cloudBusy,
+                        colors = windowFieldColors(),
+                        modifier = Modifier.weight(1f).windowField(),
+                        label = {
+                            Text(
+                                if (promptDraft == null) tr("说说想要的光线或胶片感（离线直出）")
+                                else tr("继续追问微调（如：再暖一点、压暗背景）"),
+                            )
+                        },
+                    )
+                    PrimaryButton(
+                        tr("执行"),
+                        enabled = enabled && !cloudBusy && promptText.isNotBlank(),
+                    ) {
+                        runOfflinePrompt(promptText)
+                    }
+                }
+
+                val activeDraft = promptDraft
+                if (activeDraft != null) {
+                    val diffTags = remember(baseEdit, activeDraft, ui.catalog) {
+                        EditDiffSummary.describe(baseEdit, activeDraft, ui.catalog)
+                    }
+                    Column(
+                        Modifier.fillMaxWidth().clip(Corners.m).background(Palette.Panel).padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        for (turn in promptTurns.takeLast(3)) {
+                            Text(turn, style = MaterialTheme.typography.bodySmall, color = Palette.OnSurfaceSoft)
+                        }
+                        if (diffTags.isNotEmpty()) {
+                            RecipeDiffRow(diffTags)
+                        }
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        if (promptUndoStack.isNotEmpty()) {
+                            QuietButton(tr("回退一步"), enabled = enabled && !cloudBusy) {
+                                val prev = promptUndoStack.last()
+                                promptUndoStack = promptUndoStack.dropLast(1)
+                                promptTurns = promptTurns.dropLast(1)
+                                promptDraft = if (promptUndoStack.isEmpty() && prev == baseEdit) null else prev
+                                showingOriginal = false
+                                vm.previewOverride(promptDraft)
+                                Feedback.play(view, Cue.Tab)
+                            }
+                        } else {
+                            QuietButton(tr("清空"), enabled = enabled && !cloudBusy) {
+                                promptDraft = null
+                                promptTurns = emptyList()
+                                showingOriginal = false
+                                vm.previewOverride(null)
+                            }
+                        }
+                        Spacer(Modifier.weight(1f))
+                        PrimaryButton(tr("套用微调"), enabled = enabled && !cloudBusy) {
+                            twin.observe(activeDraft, ui.catalog)
+                            vm.previewOverride(null)
+                            vm.update(activeDraft)
+                            Feedback.play(view, Cue.Saved)
+                            vm.showMessage(tr("已套用文字微调，可随时撤销"))
+                            onClose()
+                        }
+                    }
+                }
+
+                // Optional cloud VLM upgrade bar (never blocks offline usage)
+                if (cloudConfigured) {
+                    val route = listOf(selection?.first?.label.orEmpty(), selection?.second?.remoteModelId.orEmpty())
+                        .filter { it.isNotBlank() }.joinToString(" · ")
+                    Column(
+                        Modifier.fillMaxWidth().clip(Corners.m).background(Palette.Panel).padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (route.isNotEmpty()) {
+                            Text(tr("云端模型：{0}", route), style = MaterialTheme.typography.labelSmall, color = Palette.Accent)
+                        }
+                        SettingRow(
+                            tr("附带压缩预览图辅助识别"),
+                            sendVision,
+                            enabled && !cloudBusy,
+                            note = tr("在内存中缩小至 768 px 并抹除全部拍摄时间与位置信息；关闭时仅发送亮度与色彩统计。"),
+                        ) { sendVision = it }
+                        TonalButton(
+                            if (cloudBusy) tr("正在生成试冲小样…") else tr("用云端模型深度生成三款小样"),
+                            enabled = enabled && !cloudBusy && analysis != null,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            val curAn = analysis ?: return@TonalButton
+                            cloudBusy = true
+                            statusMsg = null
+                            scope.launch {
+                                try {
+                                    val client = MultimodalDirectorClient(context)
+                                    val recipe = client.generateThreeStrips(
+                                        analysis = curAn,
+                                        baseEdit = promptDraft ?: baseEdit,
+                                        catalog = ui.catalog,
+                                        userBrief = promptText,
+                                        previewBitmap = ui.image ?: ui.before,
+                                        allowSendImage = sendVision,
+                                        previousBriefs = promptTurns,
+                                    )
+                                    strips = recipe.strips
+                                    selectedStripIdx = 0
+                                    strengthPct = 100
+                                    showingOriginal = false
+                                    if (recipe.overallCritique.isNotBlank()) {
+                                        photoReading = recipe.overallCritique
+                                    }
+                                    mode = 0
+                                    vm.previewOverride(recipe.strips.first().edit)
+                                    Feedback.play(view, Cue.Segment)
+                                } catch (e: Exception) {
+                                    statusMsg = tr("生成失败：{0}", e.message ?: "error")
+                                } finally {
+                                    cloudBusy = false
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    Row(
+                        Modifier.fillMaxWidth().clip(Corners.m).background(Palette.Panel).padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            tr("以上指令均已本地离线执行；也可连接自有模型做更复杂创意描述。"),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Palette.OnSurfaceSoft,
+                            modifier = Modifier.weight(1f),
+                        )
+                        QuietButton(tr("配置模型"), enabled = enabled) { onOpenSettings() }
+                    }
+                }
             }
+        }
+
+        statusMsg?.let {
+            Text(it, style = MaterialTheme.typography.bodySmall, color = Palette.Warning)
+        }
+    }
+}
+
+@Composable
+private fun RecipeDiffRow(tags: List<String>) {
+    Row(
+        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        for (tag in tags) {
+            Text(
+                tag,
+                style = MaterialTheme.typography.labelSmall,
+                color = Palette.OnSurface,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(Palette.PanelHigh)
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+            )
         }
     }
 }

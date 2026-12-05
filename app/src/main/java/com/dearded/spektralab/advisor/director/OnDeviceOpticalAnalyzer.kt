@@ -1,6 +1,8 @@
 package com.dearded.spektralab.advisor.director
 
 import android.graphics.Bitmap
+import android.graphics.PointF
+import android.media.FaceDetector
 import com.dearded.spektralab.Catalog
 import com.dearded.spektralab.Edit
 import com.dearded.spektralab.EditMask
@@ -64,6 +66,7 @@ data class SpatialAnchor(
 
 enum class SceneMood(val wire: String) {
     GOLDEN_HOUR("golden_hour"),
+    INDOOR_WARM_PORTRAIT("indoor_warm_portrait"),
     NEON_NIGHT("neon_night"),
     OVERCAST_PORTRAIT("overcast_portrait"),
     VERDANT_FOLIAGE("verdant_foliage"),
@@ -100,6 +103,8 @@ object OnDeviceOpticalAnalyzer {
         (if (v <= 0.04045) v / 12.92 else ((v + 0.055) / 1.055).pow(2.4)).toFloat()
     }
 
+    data class DetectedFaceBox(val cx: Double, val cy: Double, val rx: Double, val ry: Double, val confidence: Double)
+
     fun analyzeBitmap(bitmap: Bitmap, maxAnalysisEdge: Int = 192): OpticalAnalysis {
         val w = bitmap.width
         val h = bitmap.height
@@ -109,15 +114,55 @@ object OnDeviceOpticalAnalyzer {
         val sh = max(8, (h * scale).roundToInt())
         val work = if (sw != w || sh != h) Bitmap.createScaledBitmap(bitmap, sw, sh, true) else bitmap
         val argb = IntArray(sw * sh)
+        val faces = detectHardwareFaces(work)
         try {
             work.getPixels(argb, 0, sw, 0, 0, sw, sh)
         } finally {
             if (work !== bitmap) work.recycle()
         }
-        return analyzePixels(argb, sw, sh)
+        return analyzePixels(argb, sw, sh, faces)
     }
 
-    fun analyzePixels(argb: IntArray, width: Int, height: Int): OpticalAnalysis {
+    internal fun detectHardwareFaces(bitmap: Bitmap, maxFaces: Int = 4): List<DetectedFaceBox> = runCatching {
+        // android.media.FaceDetector requires even width and RGB_565 config.
+        val evenW = (bitmap.width and -2).coerceAtLeast(8)
+        val h = bitmap.height.coerceAtLeast(8)
+        val b565 = Bitmap.createBitmap(evenW, h, Bitmap.Config.RGB_565)
+        try {
+            android.graphics.Canvas(b565).drawBitmap(bitmap, 0f, 0f, null)
+            val found = arrayOfNulls<FaceDetector.Face>(maxFaces)
+            val count = FaceDetector(evenW, h, maxFaces).findFaces(b565, found)
+            if (count <= 0) return@runCatching emptyList()
+            val mid = PointF()
+            buildList {
+                for (i in 0 until count) {
+                    val f = found[i] ?: continue
+                    val conf = f.confidence().toDouble()
+                    if (conf < 0.30) continue
+                    f.getMidPoint(mid)
+                    val eye = f.eyesDistance().toDouble().coerceAtLeast(4.0)
+                    add(
+                        DetectedFaceBox(
+                            cx = (mid.x.toDouble() / evenW).coerceIn(0.08, 0.92),
+                            cy = ((mid.y.toDouble() + eye * 0.18) / h).coerceIn(0.08, 0.92),
+                            rx = (eye * 1.35 / evenW).coerceIn(0.10, 0.45),
+                            ry = (eye * 1.75 / h).coerceIn(0.12, 0.50),
+                            confidence = conf.coerceIn(0.35, 0.99),
+                        )
+                    )
+                }
+            }.sortedByDescending { it.rx * it.ry * it.confidence }
+        } finally {
+            b565.recycle()
+        }
+    }.getOrDefault(emptyList())
+
+    fun analyzePixels(
+        argb: IntArray,
+        width: Int,
+        height: Int,
+        detectedFaces: List<DetectedFaceBox> = emptyList(),
+    ): OpticalAnalysis {
         require(width > 0 && height > 0 && argb.size >= width * height) { "Invalid pixel buffer" }
         val n = width * height
         val zones = IntArray(10)
@@ -216,6 +261,42 @@ object OnDeviceOpticalAnalyzer {
         val rbGeom = sqrt(mr * mb)
         val tintShift = (ln(rbGeom / mg) * 0.65).coerceIn(-1.0, 1.0)
 
+        // Under strong tungsten warmth (miredShift > 0.22), raw YCbCr mistakes warm walls/tables for skin
+        // (pushing skinFraction > 0.55). Re-evaluate skin cluster with partial Von Kries illuminant adaptation
+        // when unadapted skinFraction saturates above 0.50.
+        if (detectedFaces.isEmpty() && skinW / n.toDouble() > 0.50) {
+            skinW = 0.0; skinX = 0.0; skinY = 0.0; skinX2 = 0.0; skinY2 = 0.0; skinLuma = 0.0
+            // 0.60 linear-light Von Kries exponent corresponds to 0.60 / 2.2 ≈ 0.27 in sRGB code space.
+            val gainR = (mg / mr).pow(0.26).coerceIn(0.82, 1.22)
+            val gainB = (mg / mb).pow(0.26).coerceIn(0.82, 1.24)
+            for (y in 0 until height) {
+                val ny = (y + 0.5) * invH
+                val rowOff = y * width
+                for (x in 0 until width) {
+                    val nx = (x + 0.5) * invW
+                    val px = argb[rowOff + x]
+                    val r8 = (((px ushr 16) and 0xFF) * gainR).roundToInt().coerceIn(0, 255)
+                    val g8 = (px ushr 8) and 0xFF
+                    val b8 = ((px and 0xFF) * gainB).roundToInt().coerceIn(0, 255)
+                    val yp = luma[rowOff + x]
+                    val cb = 128.0 - 0.168736 * r8 - 0.331264 * g8 + 0.5 * b8
+                    val cr = 128.0 + 0.5 * r8 - 0.418688 * g8 - 0.081312 * b8
+                    if (r8 > 85 && g8 > 45 && b8 > 30 && r8 > g8 &&
+                        (r8 - min(g8, b8)) > 14 && cr in 135.0..176.0 && cb in 80.0..126.0 &&
+                        yp > medianLuma.toFloat() * 1.05f && yp in 0.18f..0.94f
+                    ) {
+                        val centerPrior = (1.18 - hypot2(nx - 0.5, ny - 0.45) * 1.25).coerceIn(0.20, 1.0)
+                        skinW += centerPrior
+                        skinX += nx * centerPrior
+                        skinY += ny * centerPrior
+                        skinX2 += nx * nx * centerPrior
+                        skinY2 += ny * ny * centerPrior
+                        skinLuma += yp * centerPrior
+                    }
+                }
+            }
+        }
+
         // Focus sharpness (mean Laplacian energy) & upper-sky horizon detector
         var lapSum = 0.0
         var lapCount = 0
@@ -249,9 +330,35 @@ object OnDeviceOpticalAnalyzer {
 
         val anchors = ArrayList<SpatialAnchor>(3)
 
-        // 1. Face / Skin anchor
+        // 1. Face / Skin anchor (fuses android.media.FaceDetector box with Oklch/YCbCr skin cluster)
+        val primaryFace = detectedFaces.firstOrNull()
         val skinFraction = skinW / n.toDouble()
-        if (skinFraction in 0.015..0.55) {
+        if (primaryFace != null) {
+            var fSum = 0.0
+            var fCnt = 0
+            for (y in 0 until height) {
+                val dy = ((y + 0.5) * invH - primaryFace.cy) / max(0.05, primaryFace.ry)
+                if (abs(dy) > 1.0) continue
+                for (x in 0 until width) {
+                    val dx = ((x + 0.5) * invW - primaryFace.cx) / max(0.05, primaryFace.rx)
+                    if (dx * dx + dy * dy <= 1.0) {
+                        fSum += luma[y * width + x]
+                        fCnt++
+                    }
+                }
+            }
+            val faceMean = if (fCnt > 0) (fSum / fCnt).coerceIn(0.0, 1.0) else medianLuma
+            anchors += SpatialAnchor(
+                id = AnchorKind.FACE.wireId,
+                kind = AnchorKind.FACE,
+                cx = primaryFace.cx,
+                cy = primaryFace.cy,
+                rx = primaryFace.rx,
+                ry = primaryFace.ry,
+                meanLuma = faceMean,
+                confidence = primaryFace.confidence,
+            )
+        } else if (skinFraction in 0.015..0.55) {
             val cx = (skinX / skinW).coerceIn(0.12, 0.88)
             val cy = (skinY / skinW).coerceIn(0.12, 0.88)
             val stdX = sqrt(max(0.0025, skinX2 / skinW - cx * cx))
@@ -332,11 +439,14 @@ object OnDeviceOpticalAnalyzer {
             confidence = 0.75,
         )
 
+        val hasFace = anchors.any { it.kind == AnchorKind.FACE }
+        val hasSky = anchors.any { it.kind == AnchorKind.SKY_HORIZON }
         val meanChroma = sumChroma / n
         val mood = when {
             medianLuma < 0.24 && (neonPixels.toDouble() / n > 0.03 || drStops > 7.2) -> SceneMood.NEON_NIGHT
+            hasFace && !hasSky && miredShift > 0.22 && drStops < 6.8 -> SceneMood.INDOOR_WARM_PORTRAIT
             miredShift > 0.22 && medianLuma in 0.22..0.72 -> SceneMood.GOLDEN_HOUR
-            anchors.any { it.kind == AnchorKind.FACE } && drStops < 5.5 -> SceneMood.OVERCAST_PORTRAIT
+            hasFace && drStops < 5.5 -> SceneMood.OVERCAST_PORTRAIT
             greenDominantCount.toDouble() / n > 0.22 -> SceneMood.VERDANT_FOLIAGE
             drStops > 7.8 && (clipHigh.toDouble() / n > 0.015 || clipLow.toDouble() / n > 0.04) -> SceneMood.HIGH_CONTRAST_STREET
             else -> SceneMood.DAYLIGHT_NEUTRAL
@@ -368,6 +478,7 @@ object OnDeviceOpticalAnalyzer {
         if (next.noFilm) {
             val defaultFilm = when (analysis.mood) {
                 SceneMood.NEON_NIGHT -> "cinestill_800t"
+                SceneMood.INDOOR_WARM_PORTRAIT -> "fujifilm_pro_400h"
                 SceneMood.GOLDEN_HOUR -> "kodak_gold_200"
                 SceneMood.VERDANT_FOLIAGE -> "fujifilm_pro_400h"
                 else -> "kodak_portra_400"
@@ -386,21 +497,26 @@ object OnDeviceOpticalAnalyzer {
         }
         val targetEv = (base.exposureEv + evDelta).coerceIn(-2.5, 2.5)
 
-        // Enlarger print exposure: fine midtone density placement around Zone V (0.46 sRGB)
+        // Enlarger print exposure: fine midtone density placement around 0.46 sRGB
         val printDelta = ((analysis.medianLuma - 0.46) * 0.35).coerceIn(-0.18, 0.22)
         val targetPrint = (1.0 + printDelta).coerceIn(0.75, 1.35)
 
-        // Enlarger Y/M color head: neutralize strong cast while retaining 40% natural golden-hour warmth
-        val preserveWarmth = if (analysis.mood == SceneMood.GOLDEN_HOUR) 0.40 else 0.72
-        val targetY = if (next.scanFilm) 0.0 else (-analysis.miredShift * 0.45 * preserveWarmth).coerceIn(-0.45, 0.45)
+        // Enlarger Y/M color head: neutralize strong cast (90% on indoor warm tungsten portraits, 40% on outdoor golden hour)
+        val preserveWarmth = when (analysis.mood) {
+            SceneMood.INDOOR_WARM_PORTRAIT -> 0.92
+            SceneMood.GOLDEN_HOUR -> 0.40
+            else -> 0.72
+        }
+        val targetY = if (next.scanFilm) 0.0 else (-analysis.miredShift * 0.48 * preserveWarmth).coerceIn(-0.45, 0.45)
         val targetM = if (next.scanFilm) 0.0 else (analysis.tintShift * 0.40).coerceIn(-0.35, 0.35)
 
         // Anchor-bound darkroom Dodge & Burn masks
         val autoMasks = ArrayList<EditMask>()
         analysis.anchor(AnchorKind.FACE.wireId)?.let { face ->
-            if (face.meanLuma < 0.54) {
-                val dodgeStops = ((0.58 - face.meanLuma) * 1.1).coerceIn(0.12, 0.42)
-                autoMasks += face.toEditMask(MaskTone(exposure = dodgeStops, shadows = 12.0), feather = 68.0)
+            val coolFace = if (analysis.mood == SceneMood.INDOOR_WARM_PORTRAIT) -8.0 else 0.0
+            if (face.meanLuma < 0.54 || coolFace != 0.0) {
+                val dodgeStops = if (face.meanLuma < 0.54) ((0.58 - face.meanLuma) * 1.1).coerceIn(0.12, 0.42) else 0.08
+                autoMasks += face.toEditMask(MaskTone(exposure = dodgeStops, shadows = 12.0, temperature = coolFace), feather = 68.0)
             }
         }
         analysis.anchor(AnchorKind.SKY_HORIZON.wireId)?.let { sky ->
@@ -533,29 +649,89 @@ object OnDeviceOpticalAnalyzer {
             )
         )
 
-        val drText = String.format(java.util.Locale.ROOT, "%.1f EV", analysis.dynamicRangeStops)
         return listOf(
             DirectorStrip(
                 id = "natural",
-                title = "自然纪实",
+                title = com.dearded.spektralab.tr("自然日常"),
                 subtitle = catalog.film(natFilm)?.label ?: natFilm,
-                critique = "动态范围 $drText，校正放大机滤色头还原通透肤色与高光层次。",
+                critique = com.dearded.spektralab.tr("配平曝光与滤色头，还原通透肤色与高光层次。"),
                 edit = natEdit,
             ),
             DirectorStrip(
                 id = "cinema",
-                title = "电影叙事",
+                title = com.dearded.spektralab.tr("电影冷暖"),
                 subtitle = catalog.film(cinFilm)?.label ?: cinFilm,
-                critique = "强化钨丝灯电影卷冷暖分离与高光晕染，并以锚点暗角聚焦主体。",
+                critique = com.dearded.spektralab.tr("拉开暗部冷调与高光暖晕，压暗四周聚焦主体。"),
                 edit = cinEdit,
             ),
             DirectorStrip(
                 id = "auteur",
-                title = "大师银盐",
+                title = com.dearded.spektralab.tr("黑白银盐"),
                 subtitle = catalog.film(bwFilm)?.label ?: bwFilm,
-                critique = "加载黄橙镜压暗天空并拉开中调反差，呈现经典暗房可变反差银盐质感。",
+                critique = com.dearded.spektralab.tr("加装黄橙滤镜压稳天空，拉开中调层次与银盐颗粒感。"),
                 edit = bwEdit,
             ),
+        )
+    }
+
+    /** Plain, everyday photographer reading of the photo's exposure, light cast, and subject. */
+    fun describeInPlainWords(analysis: OpticalAnalysis): String {
+        val parts = ArrayList<String>(3)
+        parts += when {
+            analysis.highlightClipFraction > 0.035 && analysis.shadowClipFraction > 0.03 ->
+                com.dearded.spektralab.tr("明暗反差较大")
+            analysis.highlightClipFraction > 0.035 ->
+                com.dearded.spektralab.tr("高光偏亮")
+            analysis.medianLuma < 0.28 ->
+                com.dearded.spektralab.tr("画面偏暗")
+            analysis.medianLuma > 0.68 ->
+                com.dearded.spektralab.tr("整体偏亮")
+            else ->
+                com.dearded.spektralab.tr("曝光均衡")
+        }
+        parts += when {
+            analysis.mood == SceneMood.INDOOR_WARM_PORTRAIT ->
+                com.dearded.spektralab.tr("室内暖黄光")
+            analysis.mood == SceneMood.NEON_NIGHT ->
+                com.dearded.spektralab.tr("夜景灯光")
+            analysis.mood == SceneMood.GOLDEN_HOUR ->
+                com.dearded.spektralab.tr("暖色斜阳")
+            analysis.miredShift > 0.16 ->
+                com.dearded.spektralab.tr("色调偏暖")
+            analysis.miredShift < -0.14 ->
+                com.dearded.spektralab.tr("色调偏冷")
+            else ->
+                com.dearded.spektralab.tr("光线自然")
+        }
+        when {
+            analysis.anchor(AnchorKind.FACE.wireId) != null ->
+                parts += com.dearded.spektralab.tr("含人像肤色")
+            analysis.anchor(AnchorKind.SKY_HORIZON.wireId) != null ->
+                parts += com.dearded.spektralab.tr("含天空高光")
+        }
+        return parts.joinToString(" · ")
+    }
+
+    /** First contact-sheet option: gentle exposure, cast & portrait/sky balance without heavy stylization. */
+    fun buildAutoCorrectionStrip(analysis: OpticalAnalysis, base: Edit, catalog: Catalog): DirectorStrip {
+        val balanced = computeAutoPrinterLights(analysis, base, catalog)
+        val stockLabel = catalog.film(balanced.film)?.label ?: balanced.film
+        val note = when {
+            analysis.mood == SceneMood.INDOOR_WARM_PORTRAIT ->
+                com.dearded.spektralab.tr("中和室内暖黄偏色，单独提亮人像面部并保留自然肤色。")
+            analysis.medianLuma < 0.28 ->
+                com.dearded.spektralab.tr("提亮暗部细节并配平冷暖色偏，避免高光过曝。")
+            analysis.highlightClipFraction > 0.025 ->
+                com.dearded.spektralab.tr("压回过亮高光与天空层次，同时稳住中间调亮度。")
+            else ->
+                com.dearded.spektralab.tr("微调曝光与放大机黄品滤镜，还原干净自然的底色。")
+        }
+        return DirectorStrip(
+            id = "auto",
+            title = com.dearded.spektralab.tr("自动校正"),
+            subtitle = stockLabel,
+            critique = note,
+            edit = balanced,
         )
     }
 

@@ -36,6 +36,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 
 /**
  * A one-tap style: a film and paper with their print and effect settings, plus
@@ -77,6 +80,8 @@ data class Style(
     val engineOptions: SpkEngine = SpkEngine(),
     /** Effective finish scale (0..1) applied by [atStrength], so [PAD_HOMES] scales with strength. */
     val strength: Double = 1.0,
+    /** Optional paired [BorderPreset.id] for one-tap Scene Bundles ("场景套组"). */
+    val borderId: String? = null,
 ) {
     /** Localize built-ins at display time; imported names and recipe fields stay verbatim. */
     val displayName: String get() = if (id in BUILTIN_IDS) tr(name) else name
@@ -94,8 +99,10 @@ data class Style(
         return clean(finishLook.toneHome.coerceIn(-100.0, 100.0)) to clean(finishLook.colourHome.coerceIn(-100.0, 100.0))
     }
 
-    /** [edit] in this style; per-photo geometry, white balance and borders stay. */
-    fun applyTo(edit: Edit, catalog: Catalog): Edit? {
+    /** [edit] in this style; per-photo geometry, white balance and borders stay unless [borderId] & [includeBorder]. */
+    fun applyTo(edit: Edit, catalog: Catalog): Edit? = applyTo(edit, catalog, 0, 0, includeBorder = false)
+
+    fun applyTo(edit: Edit, catalog: Catalog, srcW: Int, srcH: Int, includeBorder: Boolean = true): Edit? {
         val finish = scaledPadHome().let { (tH, cH) ->
             look.copy(tone = tH, colour = cH, toneHome = tH, colourHome = cH, masks = edit.look.masks)
         }
@@ -109,7 +116,7 @@ data class Style(
             else edit.copy(film = film, scanFilm = stock!!.positive, noFilm = false, digitalIntermediate = false,
                 unsharpAmount = if (edit.effectsNone) Edit.SCAN_UNSHARP else edit.unsharpAmount,
                 paper = if (catalog.paper(paper) != null) paper else stock.targetPrint ?: edit.paper)
-        return catalog.normalize(engineOptions.applyOptions(base.copy(
+        val developed = catalog.normalize(engineOptions.applyOptions(base.copy(
             exposureEv = exposureEv, printExposure = printExposure,
             sceneCurve = sceneCurve ?: edit.sceneCurve,
             yShift = (yCc / Edit.FILTER_SHIFT_CC).coerceIn(-1.0, 1.0),
@@ -120,9 +127,19 @@ data class Style(
             glareActive = glare > 0, glareAmount = glare.coerceAtLeast(0.0),
             look = if (scope == StyleScope.FILM) edit.look else finish,
         )))
+        val bid = borderId
+        if (bid != null && includeBorder && srcW > 0 && srcH > 0 && !developed.edgePair) {
+            Borders.byId(bid)?.let { preset ->
+                return catalog.normalize(Edit.withBorder(developed, preset, srcW, srcH).withCropMasksFrom(edit, srcW, srcH))
+            }
+        }
+        return developed
     }
 
     fun matches(edit: Edit, catalog: Catalog) = applyTo(edit, catalog) == edit
+
+    fun matches(edit: Edit, catalog: Catalog, srcW: Int, srcH: Int, includeBorder: Boolean): Boolean =
+        applyTo(edit, catalog, srcW, srcH, includeBorder) == edit || applyTo(edit, catalog) == edit
 
     /**
      * This style with its finish at [k] of full strength (0..1), linearly from
@@ -271,6 +288,13 @@ data class Style(
             Style("m_cape", "Portra 160 海边", "摄影师", "kodak_portra_160", "kodak_supra_endura", inspiredBy = "Joel Meyerowitz 的海角光线", exposureEv = 1.0, printExposure = 0.9, formatMm = 127.0, grain = 0.3, halation = 0.3, look = Look(contrast = -10.0)),
             Style("m_airy", "400H 过曝", "摄影师", "fujifilm_pro_400h", "fujifilm_crystal_archive_typeii", inspiredBy = "精致婚礼摄影的明亮胶片", exposureEv = 2.0, printExposure = 0.85, yCc = -1.0, formatMm = 56.0, grain = 0.5, halation = 0.8, look = NORITSU),
             Style("m_flash", "直闪正片", "摄影师", "kodak_ektachrome_100", "kodak_supra_endura", inspiredBy = "直闪日记式彩色摄影", exposureEv = -0.3, halation = 0.8, look = Look(midZone = Zone(hue = 30.0, sat = 10.0))),
+            // 场景套组：胶卷 + 相纸 + 相框/片边/日期戳一键成片（可切换“仅套色调”）
+            Style("scene_polaroid_gold", "宝丽来暖金", "场景套组", "kodak_gold_200", "kodak_portra_endura", inspiredBy = "宝丽来 600 即显暖金相纸", exposureEv = 0.6, yCc = -3.0, grain = 0.7, look = Look(contrast = -14.0, saturation = -12.0, fade = 26.0, highlightZone = Zone(hue = 42.0, sat = 12.0)), borderId = "instant_600"),
+            Style("scene_instax_airy", "拍立得日系", "场景套组", "fujifilm_pro_400h", "fujifilm_crystal_archive_typeii", inspiredBy = "Instax Mini 清透粉青人像", exposureEv = 1.1, printExposure = 0.9, mCc = -2.0, grain = 0.5, halation = 0.6, look = NORITSU.copy(fade = 18.0), borderId = "instant_mini"),
+            Style("scene_135_date", "千禧日期街拍", "场景套组", "kodak_ultramax_400", "kodak_supra_endura", inspiredBy = "傻瓜机 135 彩负 + 橙色液晶日期", exposureEv = 0.6, grain = 1.1, look = FRONTIER.copy(contrast = 6.0), borderId = "date_lcd"),
+            Style("scene_contact_cine", "暗房印相条", "场景套组", "kodak_portra_400", "kodak_supra_endura", inspiredBy = "整条 135 齿孔底片印相 + 拍摄参数", exposureEv = 0.8, grain = 0.8, look = FRONTIER, borderId = "contact"),
+            Style("scene_xpan_neon", "宽银幕霓虹", "场景套组", "cinestill_800t", "kodak_2383", inspiredBy = "XPan 65:24 宽画幅电影夜景光晕", exposureEv = -0.3, mCc = 3.0, grain = 1.2, halation = 1.5, glare = 0.5, look = Look(contrast = 8.0), borderId = "xpan"),
+            Style("scene_museum_bw", "美术馆银盐", "场景套组", "fujifilm_neopan_acros_100_ii", "ilford_multigrade_iv_rc", inspiredBy = "Acros II 银盐印放 + 美术馆卡纸", grain = 0.7, look = Look(contrast = 10.0), borderId = "mat_museum"),
         )
 
         val GROUPS = ALL.map { it.group }.distinct()
@@ -299,6 +323,8 @@ data class Style(
 internal const val STYLE_STRENGTH_PREFS = "style_strength"
 // In the same file; style ids never start with "_", so these keys cannot be a strength.
 private const val HOT_GROUP = "热门"
+private const val SCENE_GROUP = "场景套组"
+private const val SCENE_WITH_BORDER = "_scene_with_border"
 private const val FAV_GROUP = "收藏"
 private const val RECENT_GROUP = "最近"
 /** 收藏 and 最近 together, behind a star. */
@@ -350,8 +376,11 @@ private fun StyleStripContent(
     val view = androidx.compose.ui.platform.LocalView.current
     val prefs = remember(context) { context.getSharedPreferences(STYLE_STRENGTH_PREFS, 0) }
     val strengths = remember { mutableStateMapOf<String, Double>() }
+    val srcW = ui.source?.width ?: 0
+    val srcH = ui.source?.height ?: 0
+    var includeSceneBorder by remember { mutableStateOf(prefs.getBoolean(SCENE_WITH_BORDER, true)) }
     fun strengthOf(id: String) = strengths[id] ?: prefs.getFloat(id, 1f).toDouble().coerceIn(0.0, 1.0)
-    fun applied(s: Style) = s.atStrength(strengthOf(s.id)).matches(ui.edit, ui.catalog)
+    fun applied(s: Style) = s.atStrength(strengthOf(s.id)).matches(ui.edit, ui.catalog, srcW, srcH, includeSceneBorder)
 
     // Imported styles (StyleImport.kt) after the built-in ones, under their own categories.
     val library = remember(context) { UserLibrary.get(context) }
@@ -375,7 +404,7 @@ private fun StyleStripContent(
     val starIds = (favIds + recentIds).distinct()
     val groups = (listOfNotNull(STAR_GROUP.takeIf { starIds.isNotEmpty() },
         EDITS_GROUP.takeIf { recentEdits.isNotEmpty() }) +
-        listOf(HOT_GROUP, MINE_GROUP) + Style.GROUPS + imported.map { it.category }).distinct()
+        listOf(HOT_GROUP, SCENE_GROUP, MINE_GROUP) + (Style.GROUPS - SCENE_GROUP) + imported.map { it.category }).distinct()
 
     // The group opens on the applied style, else on the last style picked, else the last
     // group browsed: an edit tweaked after a style no longer matches it, but the row stays put.
@@ -389,11 +418,15 @@ private fun StyleStripContent(
         (group == EDITS_GROUP && recentEdits.isEmpty())) group = HOT_GROUP
     var naming by remember { mutableStateOf(false) }
     val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val scanQrCardLauncher = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) ImportRequests.add(listOf(uri))
+    }
     fun browse(g: String) { group = g; prefs.edit().putString(LAST_GROUP, g).apply() }
     fun pick(s: Style, k: Double) {
         prefs.edit().putString(LAST_STYLE, s.id).putString(LAST_GROUP, s.group).putFloat(s.id, k.toFloat()).apply()
         picks.used(s.id)
-        onPick(s.atStrength(k))
+        val chosen = s.atStrength(k)
+        onPick(if (includeSceneBorder) chosen else chosen.copy(borderId = null))
     }
     var open by remember { mutableStateOf<String?>(null) }
     // Search across every group by name, inspiration, film and folk name (StyleTags.kt).
@@ -414,6 +447,26 @@ private fun StyleStripContent(
     if (searching) {
         OutlinedTextField(value = query, onValueChange = { query = it.take(30) }, singleLine = true,
             placeholder = { Text(tr("搜索风格、胶卷或相机")) }, modifier = Modifier.fillMaxWidth())
+    }
+    if (!searching && group == SCENE_GROUP) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            SelectPill(
+                selected = includeSceneBorder,
+                onClick = {
+                    includeSceneBorder = true
+                    prefs.edit().putBoolean(SCENE_WITH_BORDER, true).apply()
+                },
+                label = { Text(tr("含相框套组")) },
+            )
+            SelectPill(
+                selected = !includeSceneBorder,
+                onClick = {
+                    includeSceneBorder = false
+                    prefs.edit().putBoolean(SCENE_WITH_BORDER, false).apply()
+                },
+                label = { Text(tr("仅套色调")) },
+            )
+        }
     }
     val styles = all.filter { s ->
         ui.catalog.film(s.film) != null &&
@@ -443,9 +496,17 @@ private fun StyleStripContent(
             }
         }
         // + 存为风格 leads 我的 (Snapseed's + SAVE AS LOOK): the open edit, kept as a one-tap style.
-        if (!searching && group == MINE_GROUP) item(key = "_save") {
-            TextCard(selected = false, title = tr("+ 存为风格"), subtitle = "",
-                enabled = enabled) { naming = true }
+        if (!searching && group == MINE_GROUP) {
+            item(key = "_save") {
+                TextCard(selected = false, title = tr("+ 存为风格"), subtitle = "",
+                    enabled = enabled) { naming = true }
+            }
+            item(key = "_scan_qr") {
+                TextCard(selected = false, title = tr("扫码配方卡"), subtitle = "",
+                    enabled = enabled) {
+                    scanQrCardLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                }
+            }
         }
         // 最近编辑: another photo's settings onto this one; border and RAW white balance stay this photo's.
         if (!searching && group == EDITS_GROUP) items(recentEdits, key = { "_edit_" + it.first.id }) { (f, car) ->
@@ -463,7 +524,7 @@ private fun StyleStripContent(
         }
         if (searching || group != EDITS_GROUP) items(styles, key = { it.id }) { s ->
             val on = applied(s)
-            val bitmap = rememberSelectionPreview(ui, s.atStrength(strengthOf(s.id)).applyTo(ui.edit, ui.catalog), preview)
+            val bitmap = rememberSelectionPreview(ui, s.atStrength(strengthOf(s.id)).applyTo(ui.edit, ui.catalog, srcW, srcH, includeBorder = false), preview)
             // UI2.md 7.2 points 3-4: the shared picture card, its name only (what it is inspired by
             // sits under the strength dial). Picking a style opens its strength; a tap on the chosen
             // one folds it away again.
@@ -579,5 +640,6 @@ private fun groupLabel(g: String, isBuiltIn: Boolean): String = if (!isBuiltIn) 
     "反转" -> tr("反转片")
     "电影" -> tr("电影胶片")
     "手机" -> tr("手机色彩")
+    "场景套组" -> tr("场景套组")
     else -> tr(g)
 }

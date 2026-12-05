@@ -66,10 +66,10 @@ object SanitizedVisionEncoder {
 }
 
 /**
- * Cloud Multimodal VLM client for Spektra AI Director (`schema_version = 4`).
+ * Optional cloud model client for Darkroom Assistant (`schema_version = 4`).
  * Supports OpenAI Chat / OpenRouter / Generic, OpenAI Responses, Anthropic Messages,
- * and Google Gemini `generateContent`, automatically degrading to structured optical
- * telemetry + spatial anchors when `sendImage == false` or the selected model is text-only.
+ * and Google Gemini `generateContent`, automatically degrading to structured light/colour
+ * statistics when `sendImage == false` or the selected model is text-only.
  */
 class MultimodalDirectorClient(
     private val context: Context,
@@ -88,6 +88,7 @@ class MultimodalDirectorClient(
         userBrief: String,
         previewBitmap: Bitmap?,
         allowSendImage: Boolean,
+        previousBriefs: List<String> = emptyList(),
     ): DarkroomRecipeV4 = withContext(Dispatchers.IO) {
         val cfg = configStore.load()
         val (endpoint, binding) = cfg.selected()
@@ -105,7 +106,7 @@ class MultimodalDirectorClient(
         } else endpoint
 
         val systemPrompt = buildSystemInstruction(catalog, vision != null)
-        val userPayload = buildUserContextJson(analysis, baseEdit, userBrief)
+        val userPayload = buildUserContextJson(analysis, baseEdit, userBrief, previousBriefs)
         val wireBody = encodeWireRequest(effectiveEndpoint, binding, systemPrompt, userPayload, vision)
         val rawResponse = http.post(effectiveEndpoint, binding, wireBody, credentialStore)
         val assistantText = extractAssistantText(effectiveEndpoint.transport, rawResponse)
@@ -117,17 +118,18 @@ class MultimodalDirectorClient(
             val filmIds = catalog.films.joinToString(", ") { it.id }
             val paperIds = catalog.papers.joinToString(", ") { it.id }
             val modeNote = if (hasVision) {
-                "A privacy-sanitized 768px WebP preview is attached alongside measured Zone System & illuminant telemetry."
+                "A downscaled 768px WebP preview (EXIF stripped) is attached alongside measured exposure and colour balance statistics."
             } else {
-                "No image pixels are attached; rely strictly on the supplied Zone System histogram, mired cast, and spatial anchors."
+                "No image pixels are attached; rely strictly on the supplied brightness distribution, white-balance cast, and detected face/sky regions."
             }
             return """
-                You are Spektra AI Director, a master photochemical darkroom colorist and film lab supervisor.
+                You are an experienced darkroom printer and colourist.
                 $modeNote
-                Propose 3 distinct, physically grounded darkroom contact-sheet test strips ("natural", "cinema", "auteur") in JSON matching schema_version 4.
+                Propose 3 distinct, physically grounded contact-sheet test strips ("natural", "cinema", "auteur") in JSON matching schema_version 4.
+                Write `overall_critique`, `title`, and `critique` in plain, natural photographer Chinese — NEVER use pretentious jargon or buzzwords such as "亚当十区", "Zone V", "空间锚点", "最优传输", "多模态", or "暗房大脑".
                 Available film_stock IDs: [$filmIds].
                 Available print_stock IDs: [$paperIds].
-                Available spatial anchor_ids for local Dodge & Burn masks: ["anchor:face_0", "anchor:sky", "anchor:subject"].
+                Available local mask region IDs: ["anchor:face_0", "anchor:sky", "anchor:subject"].
                 Output ONLY a single valid JSON object (no markdown fences) with exact top-level keys:
                 {
                   "schema_version": 4,
@@ -164,10 +166,14 @@ class MultimodalDirectorClient(
             analysis: OpticalAnalysis,
             baseEdit: Edit,
             userBrief: String,
+            previousBriefs: List<String> = emptyList(),
         ): String {
             val root = JSONObject()
             root.put("schema_version", 4)
-            root.put("creative_brief", userBrief.trim().take(400).ifEmpty { "给出自然纪实、电影叙事、大师银盐三种差异化暗房试条方案" })
+            root.put("creative_brief", userBrief.trim().take(400).ifEmpty { "给出自然日常、电影冷暖、黑白银盐三种差异化试冲小样方案" })
+            if (previousBriefs.isNotEmpty()) {
+                root.put("previous_turns", JSONArray(previousBriefs.takeLast(5)))
+            }
             root.put("current_film", if (baseEdit.noFilm) "none" else baseEdit.film)
             root.put("current_paper", baseEdit.paper)
             root.put("optical_telemetry", JSONObject().apply {

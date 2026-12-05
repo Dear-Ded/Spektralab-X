@@ -85,6 +85,18 @@ private val SURROUND_LABELS get() = mapOf("dark" to tr("深灰（默认）"), "g
 
 private val HIGHLIGHT_STOPS get() = listOf(0f to tr("关（默认）"), 1f to tr("1 档"), 2f to tr("2 档"))
 
+private val ULTRA_HDR_OPTIONS get() = listOf(
+    UltraHdrMode.AUTO_SLIDE to tr("仅反转片（默认）"),
+    UltraHdrMode.ON to tr("始终开启"),
+    UltraHdrMode.OFF to tr("关闭"),
+)
+
+private val LAUNCH_INTRO_OPTIONS get() = listOf(
+    LaunchIntroMode.AUTO to tr("自动（首次完整）"),
+    LaunchIntroMode.FULL to tr("每次完整"),
+    LaunchIntroMode.OFF to tr("关闭"),
+)
+
 /**
  * 设置 (ui-screens_research.md 2): a full page over the editor, not a sheet,
  * grouped from most to least used. Each group is one card of joined rows with
@@ -181,6 +193,46 @@ fun SettingsScreen(ui: UiState, vm: EditorViewModel, onClose: () -> Unit) {
                     }
                 }
                 add { NewPhotoStocks(ui, vm) }
+                add {
+                    var smartPhoneFilm by remember { mutableStateOf(prefs.getBoolean("smart_phone_film", true)) }
+                    SettingRow(
+                        tr("手机照片打开自动冲印日常彩负"),
+                        smartPhoneFilm,
+                        !prefs.contains("new_photo_mode") && !prefs.contains("default_film"),
+                        note = tr("相机 RAW 原片始终保持中性直解；手机日常照片首次打开默认套用 70% 日常彩负，可一键撤销。"),
+                    ) {
+                        smartPhoneFilm = it
+                        prefs.edit().putBoolean("smart_phone_film", it).apply()
+                    }
+                }
+                add {
+                    val twin = remember(context) { com.dearded.spektralab.advisor.preferences.AestheticTwin.of(context) }
+                    var twinCount by remember { mutableStateOf(twin.profile().sampleCount) }
+                    ActionRow(
+                        tr("清空常用冲印偏好"),
+                        if (twinCount > 0) tr("已记录 {0} 次常用胶卷与调色偏好", twinCount) else tr("尚未记录偏好"),
+                    ) {
+                        twin.reset()
+                        twinCount = 0
+                        vm.showMessage(tr("已清空常用冲印偏好"))
+                    }
+                }
+                add {
+                    var introMode by remember { mutableStateOf(launchIntroMode(context)) }
+                    ChoiceRow(
+                        tr("开屏显影动画"),
+                        tr("首次打开播放完整暗房显影；日常再次启动自动精简，轻点画面可随时跳过。"),
+                        value = LAUNCH_INTRO_OPTIONS.firstOrNull { it.first == introMode }?.second ?: introMode.wire,
+                    ) {
+                        Segmented(
+                            options = LAUNCH_INTRO_OPTIONS.map { it.second },
+                            selected = LAUNCH_INTRO_OPTIONS.indexOfFirst { it.first == introMode }.coerceAtLeast(0),
+                        ) { i ->
+                            introMode = LAUNCH_INTRO_OPTIONS[i].first
+                            setLaunchIntroMode(context, introMode)
+                        }
+                    }
+                }
                 // Feedback.kt: the shutter, the advance lever, the tank and the back closing. Never
                 // the dials. They follow media volume.
                 add {
@@ -215,6 +267,20 @@ fun SettingsScreen(ui: UiState, vm: EditorViewModel, onClose: () -> Unit) {
                         // The name carries the scope (TIFF picks its space in the save sheet), no note under it.
                         tr("JPEG 广色域（Display P3）"), ui.wideGamut, true,
                     ) { vm.setWideGamut(it) }
+                },
+                {
+                    if (UltraHdrWriter.isSupported()) {
+                        ChoiceRow(
+                            tr("幻灯透光导出（Ultra HDR）"),
+                            tr("为反转片自动附加高光增益图，在 OLED 屏幕上呈现幻灯片背光透射层次；相纸白边保持柔和不刺眼。"),
+                            value = ULTRA_HDR_OPTIONS.firstOrNull { it.first == ui.ultraHdrMode }?.second ?: ui.ultraHdrMode.wire,
+                        ) {
+                            Segmented(
+                                options = ULTRA_HDR_OPTIONS.map { it.second },
+                                selected = ULTRA_HDR_OPTIONS.indexOfFirst { it.first == ui.ultraHdrMode }.coerceAtLeast(0),
+                            ) { i -> vm.setUltraHdrMode(ULTRA_HDR_OPTIONS[i].first) }
+                        }
+                    }
                 },
                 {
                     SettingRow(

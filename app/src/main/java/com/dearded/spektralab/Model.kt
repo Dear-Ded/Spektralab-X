@@ -29,9 +29,11 @@ data class Catalog(val films: List<Stock>, val papers: List<Stock>) {
         // date back can be drawn: an edit (an old sidecar too) never carries them into 无.
         val edgeOn = e.filmEdge && !e.noFilm
         val dateOn = e.dateImprint && !e.noFilm
+        val pairOn = e.edgePair && !e.noFilm && e.edgeFormat == "135_half" && (edgeOn || dateOn)
         return if (mono == e.monoPrint && edge == e.edgeText && di == e.digitalIntermediate &&
-                   edgeOn == e.filmEdge && dateOn == e.dateImprint) e
-               else e.copy(monoPrint = mono, edgeText = edge, digitalIntermediate = di, filmEdge = edgeOn, dateImprint = dateOn)
+                   edgeOn == e.filmEdge && dateOn == e.dateImprint && pairOn == e.edgePair) e
+               else e.copy(monoPrint = mono, edgeText = edge, digitalIntermediate = di,
+                   filmEdge = edgeOn, dateImprint = dateOn, edgePair = pairOn)
     }
 
     companion object {
@@ -166,9 +168,13 @@ data class Edit(
     // turning it on also crops to the gate; see withFilmEdge.
     val filmEdge: Boolean = false,
     val edgeFormat: String = "135",
+    /** True for a 37×24 mm two-exposure 135 half-frame diptych (`overscan_pair`). */
+    val edgePair: Boolean = false,
     val dateImprint: Boolean = false,
     /** Already formatted the way a date back writes it, e.g. `'26 11 1`. */
     val dateText: String = "",
+    /** Second half-frame's date back text (`date_imprint_text_b`) when [edgePair] is active. */
+    val dateTextB: String = "",
     // The rest of the film edge (engine wire names in FIELDS).
     val edgeMode: String = "strip",
     val edgeHoles: String = "white",
@@ -351,6 +357,8 @@ data class Edit(
             "camera_filter" to { e: Edit -> if (e.monoPrint && e.cameraFilter in CAMERA_FILTERS) e.cameraFilter else "" },
             "scanner_white_correction" to { e: Edit -> e.labLevels && !e.scanFilm },
             "scanner_black_correction" to { e: Edit -> e.labLevels && !e.scanFilm },
+            "overscan_pair" to { e: Edit -> e.edgePair && e.edgeFormat == "135_half" && (e.filmEdge || e.dateImprint) },
+            "date_imprint_text_b" to { e: Edit -> if (e.edgePair) e.dateTextB else "" },
         )
 
         private val FIELDS: List<Pair<String, (Edit) -> Any>> = listOf(
@@ -475,8 +483,10 @@ data class Edit(
             cropAspect = fallback.cropAspect,   // app-side only; the engine does not know it
             filmEdge = p.optBoolean("overscan_active", fallback.filmEdge),
             edgeFormat = p.optString("overscan_format", fallback.edgeFormat),
+            edgePair = p.optBoolean("overscan_pair", DEFAULT.edgePair),
             dateImprint = p.optBoolean("date_imprint_active", fallback.dateImprint),
             dateText = p.optString("date_imprint_text", fallback.dateText),
+            dateTextB = p.optString("date_imprint_text_b", DEFAULT.dateTextB),
             edgeMode = p.optString("overscan_mode", fallback.edgeMode),
             edgeHoles = p.optString("overscan_holes", fallback.edgeHoles),
             edgeGate = p.optString("overscan_gate", fallback.edgeGate),
@@ -521,10 +531,11 @@ data class Edit(
                 next = next.copy(edgeMode = edge.mode, edgeHoles = edge.holes, edgeGate = edge.gate,
                     edgeCarrier = edge.carrier, edgeFog = edge.fog, edgeLeaks = edge.leaks, edgeRealName = edge.realName,
                     edgeFrameNumber = edge.frameNumber?.coerceIn(0, 99) ?: next.edgeFrameNumber)
-                val e = withFilmEdge(next.copy(cropX = 0.0, cropY = 0.0, cropW = 1.0, cropH = 1.0), w, h, true, edge.format)
+                val pairWanted = edge.pair || (edit.edgePair && edge.format == "135_half")
+                val e = withFilmEdge(next.copy(cropX = 0.0, cropY = 0.0, cropW = 1.0, cropH = 1.0), w, h, true, edge.format, pair = pairWanted)
                 if (!dateBackFits(edge.format)) e.copy(dateImprint = false) else e
             } else {
-                next = next.copy(filmEdge = false)
+                next = next.copy(filmEdge = false, edgePair = false)
                 if (preset.crop > 0) centredCrop(next.copy(cropAspect = preset.crop), w, h, preset.crop)
                 else if (edit.filmEdge) centredCrop(next.copy(cropAspect = 0.0), w, h, 0.0)
                 else next
@@ -548,18 +559,32 @@ data class Edit(
         /** The date back exists on 135 and 120 only (no panoramic formats, RFC-031). */
         fun dateBackFits(format: String) = format != "135_xpan" && format != "120_6x12" && format != "120_6x17"
 
+        /** Gate long / short edge for a half-frame diptych (`(18 + 19) / 24` mm in `overscan.cpp`). */
+        const val HALF_PAIR_GATE = 37.0 / 24.0
+
         /**
          * The film edge on [format]: the crop becomes the gate's shape (kept in
          * the frame's current orientation), because the engine lays the picture
          * into the gate and refuses a frame more than 5 % off its shape.
          */
-        fun withFilmEdge(edit: Edit, w: Int, h: Int, on: Boolean, format: String = edit.edgeFormat): Edit {
-            if (!on) return edit.copy(filmEdge = false, edgeFormat = format)
-            val gate = EDGE_FORMATS.firstOrNull { it.first == format }?.third ?: 1.5
+        fun withFilmEdge(
+            edit: Edit,
+            w: Int,
+            h: Int,
+            on: Boolean,
+            format: String = edit.edgeFormat,
+            pair: Boolean = edit.edgePair && format == "135_half",
+        ): Edit {
+            if (!on) return edit.copy(filmEdge = false, edgeFormat = format, edgePair = false)
+            val pairActive = pair && format == "135_half"
+            val gate = if (pairActive) HALF_PAIR_GATE else (EDGE_FORMATS.firstOrNull { it.first == format }?.third ?: 1.5)
             val outW = if (edit.quarterTurns % 2 == 1) h * edit.cropH else w * edit.cropW
             val outH = if (edit.quarterTurns % 2 == 1) w * edit.cropW else h * edit.cropH
             val aspect = if (outW >= outH) gate else 1.0 / gate
-            return centredCrop(edit.copy(filmEdge = true, edgeFormat = format, cropAspect = aspect), w, h, aspect)
+            return centredCrop(
+                edit.copy(filmEdge = true, edgeFormat = format, edgePair = pairActive, cropAspect = aspect),
+                w, h, aspect,
+            )
         }
 
         /**

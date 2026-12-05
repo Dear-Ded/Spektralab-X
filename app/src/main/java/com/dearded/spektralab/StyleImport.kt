@@ -70,7 +70,7 @@ class StyleImports(private val context: Context) {
         val (name, size) = nameAndSize(uri)
         val ext = name.substringAfterLast('.', "").lowercase(Locale.ROOT)
         val limit = when (ext) {
-            "cube", "png" -> MAX_LUT_FILE
+            "cube", "png", "jpg", "jpeg", "webp" -> MAX_LUT_FILE
             "spklook", "zip" -> SpkPackage.MAX_FILE
             "json" -> FilmRecipe.MAX_DATA_BYTES.toLong()
             else -> PresetImport.MAX_XMP_BYTES.toLong()
@@ -85,6 +85,7 @@ class StyleImports(private val context: Context) {
         return when {
             SpkPackage.isZip(bytes) -> fromPackage(SpkPackage.read(bytes, report, stem), name, catalog, report)
             isPng(bytes) -> fromHald(bytes, name, stem, catalog, report)
+            isJpeg(bytes) -> fromRecipeCardImage(bytes, name, catalog, report)
             ext == "cube" || CUBE_HEAD.containsMatchIn(latinHead) -> fromCube(bytes, name, stem, catalog, report)
             ext == "xmp" || ext == "dng" || latinHead.contains("<x:xmpmeta") || latinHead.contains("crs:") ->
                 style(PresetImport.fromXmp(bytes, name, report), name, catalog, report)
@@ -103,6 +104,11 @@ class StyleImports(private val context: Context) {
                 PresetImport.JsonKind.FILM_DATA -> filmData(o, bytes.size, file, stem, catalog, report)
                 PresetImport.JsonKind.UNKNOWN -> throw ImportException(tr("认不出这个 JSON：不是 .spklook、spektrafilm 预设、胶片方案或胶片数据"))
             }
+        }
+        if (SpkQrCodec.looksLikeSpkUri(text)) {
+            val look = SpkQrCodec.decodeUri(text)
+            report.mapped("SPK3", tr("胶片配方二维码参数"))
+            return style(look, file, catalog, report)
         }
         if (PresetImport.looksLikeFujiRecipe(text)) {
             val look = PresetImport.fromFujiRecipe(text, stem, { id -> Style.ALL.firstOrNull { it.id == id }?.toSpkLook() }, report)
@@ -140,7 +146,10 @@ class StyleImports(private val context: Context) {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
         val w = bounds.outWidth; val h = bounds.outHeight
-        if (HaldClut.level(w, h) == null) throw ImportException(tr("图片 {0}×{1} 不是 HaldCLUT（边长须为 8、27、64…4096 的正方形）", w, h))
+        if (HaldClut.level(w, h) == null) {
+            tryScanRecipeCard(bytes, file, catalog, report)?.let { return it }
+            throw ImportException(tr("图片 {0}×{1} 不是 HaldCLUT（边长须为 8、27、64…4096 的正方形）", w, h))
+        }
         val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply {
             inPreferredConfig = Bitmap.Config.ARGB_8888; inScaled = false; inPremultiplied = false
         }) ?: throw ImportException(tr("PNG 解码失败"))
@@ -150,6 +159,23 @@ class StyleImports(private val context: Context) {
         report.mapped("HaldCLUT", tr("{0}³ 色表，放在冲印之后、调整之前", lut.size))
         val look = SpkLook(name = stem.take(60), lut = SpkLut(), source = SpkSource("haldclut", file.take(120), tr("导入的 HaldCLUT")))
         return style(look, file, catalog, report, storeLut(lut, SpkLut.SPACE_SRGB))
+    }
+
+    private fun fromRecipeCardImage(bytes: ByteArray, file: String, catalog: Catalog, report: ImportReport): PendingImport =
+        tryScanRecipeCard(bytes, file, catalog, report)
+            ?: throw ImportException(tr("未在这张图片中识别到 Spektralab-X 胶片配方二维码"))
+
+    private fun tryScanRecipeCard(bytes: ByteArray, file: String, catalog: Catalog, report: ImportReport): PendingImport? {
+        val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply {
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }) ?: return null
+        val look = try {
+            SpkQrCodec.scanBitmapForSpkLook(bmp)
+        } finally {
+            bmp.recycle()
+        } ?: return null
+        report.mapped("QR", tr("从配方分享卡识别到 SPK3 胶片配方"))
+        return style(look, file, catalog, report)
     }
 
     private fun recipe(o: JSONObject, size: Int, file: String, catalog: Catalog, report: ImportReport): PendingImport {
@@ -281,6 +307,8 @@ class StyleImports(private val context: Context) {
 
         private fun isPng(b: ByteArray) = b.size >= 8 && b[0] == 0x89.toByte() && b[1] == 'P'.code.toByte() &&
             b[2] == 'N'.code.toByte() && b[3] == 'G'.code.toByte()
+
+        private fun isJpeg(b: ByteArray) = b.size >= 4 && (b[0].toInt() and 0xFF) == 0xFF && (b[1].toInt() and 0xFF) == 0xD8
 
         private fun safeName(name: String) =
             name.map { c -> if (c.isLetterOrDigit() || c == '-' || c == '_' || c == ' ') c else '_' }.joinToString("").trim().ifEmpty { "style" }

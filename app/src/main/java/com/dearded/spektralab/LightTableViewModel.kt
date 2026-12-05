@@ -41,6 +41,7 @@ data class TableState(
     /** The groups 粘贴 carries, as last chosen. */
     val pasteGroups: Set<LookGroup> = LookGroup.entries.toSet() - LookGroup.BORDER,
     val curating: Boolean = false,
+    val canUndoCurate: Boolean = false,
     val watchFolder: String? = null,
     val message: String? = null,
 )
@@ -434,17 +435,25 @@ class LightTableViewModel(private val app: Application) : AndroidViewModel(app) 
         )
     }
 
+    private var lastCurateBackup: List<Triple<String, Int, Int>> = emptyList()
+
     /**
-     * AI 选片: analyzes thumbnails across [targets], clustering burst duplicates (`dHash`),
+     * 快速选片: analyzes thumbnails across [targets], clustering burst duplicates (`dHash`),
      * rejecting dark/blown/blurry shots, and marking sharp well-exposed shots as Picks (4-5★).
+     * Preserves already manually-rated frames unless all targets are already rated, and records
+     * a snapshot so the user can 1-tap undo from the completion snackbar.
      */
     fun aiCurateFrames(targets: List<Frame>) {
         if (targets.isEmpty() || _state.value.curating) return
-        _state.update { it.copy(curating = true) }
+        _state.update { it.copy(curating = true, canUndoCurate = false) }
         viewModelScope.launch {
             try {
+                val unrated = targets.filter { it.pick == 0 && it.stars == 0 }
+                val effective = if (unrated.isNotEmpty()) unrated else targets
+                val preserved = targets.size - effective.size
+                val snapshot = effective.map { Triple(it.id, it.pick, it.stars) }
                 val decisions = withContext(Dispatchers.Default) {
-                    val metrics = targets.mapNotNull { frame ->
+                    val metrics = effective.mapNotNull { frame ->
                         val bmp = Thumbnails.load(app, frame, 256) ?: return@mapNotNull null
                         if (bmp.isRecycled) null else RollCurationEngine.measureBitmap(frame.id, bmp)
                     }
@@ -459,17 +468,39 @@ class LightTableViewModel(private val app: Application) : AndroidViewModel(app) 
                         store.rate(setOf(d.id), d.pick, d.stars)
                     }
                 }
+                lastCurateBackup = snapshot
                 val picks = decisions.count { it.pick > 0 }
                 val dupes = decisions.count { it.duplicateOf != null }
                 val rejects = decisions.count { it.pick < 0 }
-                show(tr("AI 选片完成：推荐 {0} 张 · 连拍归并 {1} 张 · 淘汰 {2} 张", picks, dupes, rejects))
+                val msg = if (preserved > 0) {
+                    tr("选片完成：推荐 {0} 张 · 连拍归并 {1} 张 · 淘汰 {2} 张（已保留 {3} 张手动评分）", picks, dupes, rejects, preserved)
+                } else {
+                    tr("选片完成：推荐 {0} 张 · 连拍归并 {1} 张 · 淘汰 {2} 张", picks, dupes, rejects)
+                }
+                _state.update { it.copy(canUndoCurate = true, message = msg) }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
-                show(tr("AI 选片失败：{0}", e.message.orEmpty()))
+                show(tr("选片失败：{0}", e.message.orEmpty()))
             } finally {
                 _state.update { it.copy(curating = false) }
             }
+        }
+    }
+
+    /** Restores ratings and pick/reject flags from the most recent [aiCurateFrames] run. */
+    fun undoLastCurate() {
+        val backup = lastCurateBackup
+        if (backup.isEmpty()) return
+        lastCurateBackup = emptyList()
+        _state.update { it.copy(canUndoCurate = false) }
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                for ((id, pick, stars) in backup) {
+                    store.rate(setOf(id), pick, stars)
+                }
+            }
+            show(tr("已撤销上次快速选片"))
         }
     }
 

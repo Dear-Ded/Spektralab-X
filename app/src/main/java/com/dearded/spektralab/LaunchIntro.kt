@@ -4,7 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.os.SystemClock
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.ui.graphics.CompositingStrategy
@@ -12,6 +12,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
@@ -81,13 +82,37 @@ internal object LaunchIcon {
     var wipe: Float = 1f
 }
 
+/** Persisted preference for the darkroom launch animation (`auto`, `full`, `off`). */
+internal const val LAUNCH_INTRO_MODE_KEY = "launch_intro_mode"
+internal const val LAUNCH_INTRO_SEEN_KEY = "launch_intro_seen"
+
+internal enum class LaunchIntroMode(val wire: String) {
+    AUTO("auto"),
+    FULL("full"),
+    OFF("off");
+
+    companion object {
+        fun fromWire(value: String?): LaunchIntroMode =
+            entries.firstOrNull { it.wire == value } ?: AUTO
+    }
+}
+
+internal fun launchIntroMode(context: Context): LaunchIntroMode =
+    LaunchIntroMode.fromWire(context.getSharedPreferences("settings", 0).getString(LAUNCH_INTRO_MODE_KEY, null))
+
+internal fun setLaunchIntroMode(context: Context, mode: LaunchIntroMode) {
+    context.getSharedPreferences("settings", 0).edit().putString(LAUNCH_INTRO_MODE_KEY, mode.wire).apply()
+}
+
 /**
- * Whether this start gets the intro: a launcher start with system animations on. There is no
- * setting of its own: it plays once per start, and the system's animation switch turns it off.
+ * Whether this start gets the intro: a launcher start with system animations on and user setting
+ * not set to [LaunchIntroMode.OFF].
  */
-@Suppress("UNUSED_PARAMETER")
 internal fun launchIntroWanted(context: Context, intent: Intent?): Boolean =
-    intent?.action == Intent.ACTION_MAIN && intent.hasCategory(Intent.CATEGORY_LAUNCHER) && motionAllowed()
+    intent?.action == Intent.ACTION_MAIN &&
+        intent.hasCategory(Intent.CATEGORY_LAUNCHER) &&
+        motionAllowed() &&
+        launchIntroMode(context) != LaunchIntroMode.OFF
 
 // The launcher foreground's geometry (ic_launcher_foreground.xml, a 108-unit viewport).
 private const val PITCH = 10.56f
@@ -111,53 +136,85 @@ private class IntroState {
  */
 @Composable
 fun LaunchIntro(ready: Boolean, onDone: () -> Unit) {
+    val context = androidx.compose.ui.platform.LocalContext.current
     val start = remember { SystemClock.uptimeMillis() }
     val done by rememberUpdatedState(onDone)
+    val isReady by rememberUpdatedState(ready)
     val view = androidx.compose.ui.platform.LocalView.current
+    val prefs = remember(context) { context.getSharedPreferences("settings", 0) }
+    val compact = remember(prefs) {
+        val mode = LaunchIntroMode.fromWire(prefs.getString(LAUNCH_INTRO_MODE_KEY, null))
+        mode == LaunchIntroMode.AUTO && prefs.getBoolean(LAUNCH_INTRO_SEEN_KEY, false)
+    }
+    val targetFrame = if (compact) 1 else 3
     val st = remember { IntroState() }
     var leaving by remember { mutableStateOf(false) }
     var quick by remember { mutableStateOf(false) }
     var nameOn by remember { mutableStateOf(false) }
     val glow = remember { Animatable(0f) }
     val cue = { c: Cue -> if (!quick) Feedback.play(view, c) }
+    val developEasing = remember { CubicBezierEasing(0.22f, 0.85f, 0.36f, 1.0f) }
 
     LaunchedEffect(Unit) {
-        launch { glow.animateTo(1f, Motion.slowEffects()) }
-        launch { st.wipe.animateTo(1f, Motion.defaultEffects()) }
-        launch { delay(200); st.dolly.animateTo(1f, spring(dampingRatio = 0.92f, stiffness = 34f, visibilityThreshold = 0.0005f)) }
-        delay(340)
-        // Three strokes of the lever: each lands before the next starts.
-        for (i in 1..3) {
+        launch { glow.animateTo(1f, Motion.defaultEffects()) }
+        launch { st.wipe.animateTo(1f, Motion.fastEffects()) }
+        if (compact) {
+            // Subsequent cold launches: crisp ~0.75 s shutter-and-bloom reveal so daily use feels instant.
+            launch { st.dolly.animateTo(0.85f, spring(dampingRatio = 0.92f, stiffness = 120f, visibilityThreshold = 0.001f)) }
+            delay(80)
             cue(Cue.Ratchet)
-            st.pull.animateTo(i.toFloat(), spring(dampingRatio = 0.7f, stiffness = 1100f, visibilityThreshold = 0.002f))
-            delay(70)
+            st.pull.animateTo(1f, spring(dampingRatio = 0.78f, stiffness = 1600f, visibilityThreshold = 0.003f))
+            cue(Cue.Shutter)
+            launch { st.flash.snapTo(0.45f); st.flash.animateTo(0f, Motion.fastEffects()) }
+            launch { delay(60); nameOn = true; st.name.animateTo(1f, Motion.fastSpatial()) }
+            st.dev.animateTo(1f, tween(420, easing = developEasing))
+            // Wait briefly (up to 350 ms) if the GPU engine is still warming up so the editor lands ready.
+            var waited = 0
+            while (!isReady && waited < 350) {
+                delay(35)
+                waited += 35
+            }
+            leaving = true
+        } else {
+            // First launch or user-selected Full mode: refined ~1.9 s darkroom reveal.
+            prefs.edit().putBoolean(LAUNCH_INTRO_SEEN_KEY, true).apply()
+            launch { delay(120); st.dolly.animateTo(1f, spring(dampingRatio = 0.92f, stiffness = 55f, visibilityThreshold = 0.0005f)) }
+            delay(180)
+            for (i in 1..3) {
+                cue(Cue.Ratchet)
+                st.pull.animateTo(i.toFloat(), spring(dampingRatio = 0.74f, stiffness = 1400f, visibilityThreshold = 0.002f))
+                delay(35)
+            }
+            cue(Cue.Counter)
+            delay(90)
+            cue(Cue.Shutter)
+            launch { st.flash.snapTo(0.55f); st.flash.animateTo(0f, Motion.defaultEffects()) }
+            launch { delay(120); nameOn = true; st.name.animateTo(1f, Motion.defaultSpatial()) }
+            launch { for (ms in longArrayOf(30, 320, 320)) { delay(ms); cue(Cue.Agitate) } }
+            st.dev.animateTo(1f, tween(1050, easing = developEasing))
+            delay(180)
+            leaving = true
         }
-        cue(Cue.Counter)
-        delay(160)
-        cue(Cue.Shutter)
-        // A soft flash, not a white-out: it rises fast, then dies away over ~250 ms.
-        launch { st.flash.snapTo(0.55f); st.flash.animateTo(0f, Motion.defaultEffects()) }
-        launch { delay(180); nameOn = true; st.name.animateTo(1f, Motion.defaultSpatial()) }
-        // The tank turns over as the front moves (FilmDevelop), four times in the 1.8 s.
-        launch { for (ms in longArrayOf(36, 468, 396, 378)) { delay(ms); cue(Cue.Agitate) } }
-        // The bath: 1.8 s from the negative to the print; the halation blooms as it clears.
-        st.dev.animateTo(1f, tween(1800, easing = LinearEasing))
-        delay(380)
-        leaving = true
     }
     LaunchedEffect(leaving) {
         if (!leaving) return@LaunchedEffect
         if (quick) st.shown.animateTo(0f, Motion.fastEffects())
         else {
-            // The developed frame opens out over the screen; under it, the editor.
-            st.open.animateTo(1f, spring(dampingRatio = 0.86f, stiffness = 150f, visibilityThreshold = 0.002f))
-            st.shown.animateTo(0f, Motion.defaultEffects())
+            // Overlap the fade-out with the second half of the frame expansion so there is no dark dead beat.
+            val fadeJob = launch {
+                delay(if (compact) 90 else 130)
+                st.shown.animateTo(0f, Motion.fastEffects())
+            }
+            st.open.animateTo(1f, spring(dampingRatio = 0.88f, stiffness = if (compact) 260f else 190f, visibilityThreshold = 0.003f))
+            fadeJob.join()
         }
         done()
     }
 
     val measurer = rememberTextMeasurer()
     val edgeStyle = remember { TextStyle(fontFamily = UiMono, fontWeight = FontWeight.SemiBold) }
+    val labelCache = remember { HashMap<String, TextLayoutResult>(32) }
+    var cachedFontKey by remember { mutableStateOf(-1) }
     // The slide the exposed frame develops into: the launcher's spectrum.
     val developing = remember { FilmDevelop.positiveOf(SPECTRUM) }
     Box(
@@ -203,7 +260,7 @@ fun LaunchIntro(ready: Boolean, onDone: () -> Unit) {
                         val spectrum = Brush.horizontalGradient(*SPECTRUM.toTypedArray(), startX = r.left, endX = r.right)
                         when (k) {
                             0 -> drawRect(spectrum, r.topLeft, Size(r.width * st.wipe.value, r.height), alpha = stripAlpha)
-                            3 -> with(FilmDevelop) {
+                            targetFrame -> with(FilmDevelop) {
                                 // Unexposed until the shutter; then the developing frame fades in over it in the
                                 // first 8 % of the bath, under the flash, so nothing jumps.
                                 val p = st.dev.value
@@ -214,12 +271,19 @@ fun LaunchIntro(ready: Boolean, onDone: () -> Unit) {
                             // Unexposed frames: a faint milky rectangle on the black.
                             else -> drawRect(Color(0xFFA3A090), r.topLeft, r.size, alpha = 0.16f * stripAlpha)
                         }
-                        // The edge print, as a lab's printer leaves it.
+                        // The edge print, as a lab's printer leaves it (cached per font size to avoid per-frame layout churn).
+                        val fontKey = (2.1f * u * 10f).roundToInt()
+                        if (fontKey != cachedFontKey) {
+                            labelCache.clear()
+                            cachedFontKey = fontKey
+                        }
                         val ink = Color(0xFFDEA046).copy(alpha = 0.7f * stripAlpha)
-                        val small = edgeStyle.copy(fontSize = (2.1f * u).toSp(), color = ink)
-                        drawText(measurer.measure("▸ ${12 + k}", small), topLeft = Offset(fx0 + 2 * u, g.y(40.9f)))
-                        drawText(measurer.measure("${12 + k}A", small), topLeft = Offset(fx0 + w - 8 * u, g.y(40.9f)))
-                        if (k % 2 == 0) drawText(measurer.measure("SPEKTRALAB 100", small), topLeft = Offset(fx0 + 18 * u, g.y(64.7f)))
+                        val small = edgeStyle.copy(fontSize = (2.1f * u).toSp())
+                        fun cached(text: String): TextLayoutResult =
+                            labelCache.getOrPut(text) { measurer.measure(text, small) }
+                        drawText(cached("▸ ${12 + k}"), color = ink, topLeft = Offset(fx0 + 2 * u, g.y(40.9f)))
+                        drawText(cached("${12 + k}A"), color = ink, topLeft = Offset(fx0 + w - 8 * u, g.y(40.9f)))
+                        if (k % 2 == 0) drawText(cached("SPEKTRALAB 100"), color = ink, topLeft = Offset(fx0 + 18 * u, g.y(64.7f)))
                     }
                     // The perforations, punched through.
                     var i = -12
@@ -277,23 +341,16 @@ fun LaunchIntro(ready: Boolean, onDone: () -> Unit) {
             SplitFlapText(
                 NAME,
                 style = MaterialTheme.typography.headlineSmall,
-                skip = quick,
+                skip = quick || compact,
                 modifier = Modifier
                     .align(if (r == null) Alignment.Center else Alignment.TopCenter)
                     .graphicsLayer {
                         val n = if (quick) 1f else st.name.value
+                        val side = if (r != null && r.width() > 0) r.width().toFloat() else 240.dp.toPx()
+                        val mid = if (r != null && r.width() > 0) r.top + r.height() / 2f else 0f
+                        val baseY = mid + side * 18f / 108f * (1f + 0.42f * st.dolly.value) + 26.dp.toPx()
                         alpha = n.coerceIn(0f, 1f) * (1f - (st.open.value * 2.4f).coerceIn(0f, 1f))
-                        translationY = (1f - n) * 10.dp.toPx()
-                    }
-                    .layout { m, c ->
-                        val pl = m.measure(c.copy(minWidth = 0, minHeight = 0))
-                        layout(pl.width, pl.height) {
-                            // Under the strip as the push-in leaves it: 18 units below the icon's middle, scaled, plus 26 dp.
-                            val side = if (r != null && r.width() > 0) r.width().toFloat() else 240.dp.toPx()
-                            val mid = if (r != null && r.width() > 0) r.top + r.height() / 2f else 0f
-                            val y = mid + side * 18f / 108f * (1f + 0.42f * st.dolly.value) + 26.dp.toPx()
-                            pl.place(0, y.roundToInt())
-                        }
+                        translationY = baseY + (1f - n) * 10.dp.toPx()
                     }
             )
         }

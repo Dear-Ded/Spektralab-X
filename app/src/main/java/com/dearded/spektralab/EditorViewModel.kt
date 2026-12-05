@@ -13,6 +13,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import com.dearded.spektralab.advisor.domain.*
 import com.dearded.spektralab.advisor.editor.*
+import com.dearded.spektralab.advisor.preferences.AestheticTwin
 import com.dearded.spektralab.advisor.session.AdviceSessionController
 import com.dearded.spektralab.advisor.session.AdvisorRuntime
 import kotlinx.coroutines.CancellationException
@@ -99,6 +100,10 @@ data class UiState(
     val defaultPaper: String = "",
     /** What a newly opened photo starts on: NEW_NONE (every stage 无), NEW_REMEMBER or NEW_FIXED. */
     val newPhotoMode: String = EditorViewModel.NEW_NONE,
+    /** Ultra HDR Gainmap attachment policy for JPEG exports (default: slide films only). */
+    val ultraHdrMode: UltraHdrMode = UltraHdrMode.AUTO_SLIDE,
+    /** True when the open session was composed from two half-frame photos (supports 1-tap swap/flip). */
+    val hasDiptychSources: Boolean = false,
 ) {
     val hasImage get() = source != null
 }
@@ -116,7 +121,8 @@ class EditorViewModel internal constructor(private val app: Application, startEn
         autoIdt = prefs.getBoolean("auto_idt", true),
         defaultFilm = prefs.getString("default_film", "").orEmpty(),
         defaultPaper = prefs.getString("default_paper", "").orEmpty(),
-        newPhotoMode = newPhotoMode(prefs)))
+        newPhotoMode = newPhotoMode(prefs),
+        ultraHdrMode = UltraHdrMode.fromWire(prefs.getString(UltraHdrWriter.PREF_KEY, null))))
     val ui: StateFlow<UiState> = _ui
 
     // Touched only on EngineThread, except where marked volatile.
@@ -170,6 +176,8 @@ class EditorViewModel internal constructor(private val app: Application, startEn
         _ui.update { it.copy(message = tr("编辑保存失败，请检查存储空间；稍后会自动重试")) }
     }
     private var lastUri: Uri? = null
+    private var diptychSources: Pair<Uri, Uri>? = null
+    private var diptychOrientation: DiptychOrientation = DiptychOrientation.AUTO
     // The edit this photo opened with, for 重置全部.
     private var openedEdit: Edit? = null
     private var sourceExif: ExifCopy = ExifCopy.NONE
@@ -258,7 +266,105 @@ class EditorViewModel internal constructor(private val app: Application, startEn
             _ui.update { it.copy(message = tr("正在导出，完成后再打开新照片")) }
             return
         }
+        diptychSources = null
+        if (frameId == null) externalOpens.tryEmit(Unit)
         launchOpen(uri, wb = null, frameId = frameId)
+    }
+
+    /** Generates or reuses the zero-bloat sample street scene and opens it immediately. */
+    fun openSamplePhoto() {
+        if (!_ui.value.ready || _ui.value.exporting) return
+        viewModelScope.launch {
+            try {
+                val uri = withContext(Dispatchers.IO) { SamplePhotoGenerator.ensureSampleUri(app) }
+                open(uri)
+            } catch (e: Throwable) {
+                showMessage(tr("生成试冲样片失败：{0}", e.message ?: "error"))
+            }
+        }
+    }
+
+    /**
+     * Composes [uriA] and [uriB] onto a physical `37×24 mm` (`2590×1680`) 135 half-frame canvas
+     * and opens it with native C++ `overscan_pair = true` (`1 mm` septum halation bleed + dual dates).
+     */
+    fun openHalfFramePair(
+        uriA: Uri,
+        uriB: Uri,
+        orientation: DiptychOrientation = DiptychOrientation.AUTO,
+    ) {
+        if (!_ui.value.ready || _ui.value.exporting) return
+        viewModelScope.launch {
+            _ui.update { it.copy(busy = tr("正在冲印半格双联底片…"), error = null) }
+            try {
+                val cur = _ui.value.edit
+                val prepared = withContext(Dispatchers.IO) {
+                    HalfFrameDiptych.composePair(app, uriA, uriB, orientation, cur.dateOrder)
+                }
+                diptychSources = uriA to uriB
+                diptychOrientation = orientation
+                val catalog = _ui.value.catalog
+                val baseWithFilm = if (cur.noFilm) {
+                    val defFilm = if (catalog.film("kodak_gold_200") != null) "kodak_gold_200" else cur.film
+                    withFilm(cur, catalog, defFilm)?.copy(
+                        digitalIntermediate = false,
+                        unsharpAmount = if (cur.effectsNone) Edit.SCAN_UNSHARP else cur.unsharpAmount,
+                    ) ?: cur.copy(noFilm = false, digitalIntermediate = false)
+                } else cur
+                val preset = Borders.byId("edge_half_pair")
+                val framed = if (preset != null) {
+                    Edit.withBorder(baseWithFilm, preset, prepared.width, prepared.height)
+                } else {
+                    Edit.withFilmEdge(baseWithFilm, prepared.width, prepared.height, on = true, format = "135_half", pair = true)
+                }
+                val diptychEdit = catalog.normalize(
+                    Edit.withShooting(framed, prepared.exifA).copy(
+                        filmEdge = true,
+                        edgeFormat = "135_half",
+                        edgePair = true,
+                        dateImprint = prepared.dateA.isNotBlank() || prepared.dateB.isNotBlank(),
+                        dateText = prepared.dateA,
+                        dateTextB = prepared.dateB,
+                    )
+                )
+                externalOpens.tryEmit(Unit)
+                openSaved(prepared.compositeUri, diptychEdit, 0.0, 0.0)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                _ui.update { it.copy(busy = null) }
+                showMessage(tr("半格双拼失败：{0}", e.message ?: "error"))
+            }
+        }
+    }
+
+    /** Combines the currently open photo with a newly picked second photo [uriB] into a half-frame diptych. */
+    fun appendHalfFrameSecondPhoto(uriB: Uri) {
+        val current = diptychSources?.first ?: lastUri ?: return
+        openHalfFramePair(current, uriB, DiptychOrientation.AUTO)
+    }
+
+    /** Swaps Left/Right (or Top/Bottom) frames of the active half-frame diptych. */
+    fun swapHalfFrameOrder() {
+        val (a, b) = diptychSources ?: return
+        openHalfFramePair(b, a, diptychOrientation)
+    }
+
+    /** Toggles between horizontal side-by-side (`37:24`) and vertical stacked (`24:37`) half-frame diptych. */
+    fun cycleHalfFrameOrientation() {
+        val (a, b) = diptychSources ?: return
+        val src = _ui.value.source
+        val currentlyVertical = src != null && src.height > src.width
+        val next = if (currentlyVertical) DiptychOrientation.HORIZONTAL else DiptychOrientation.VERTICAL
+        openHalfFramePair(a, b, next)
+    }
+
+    /** Exits half-frame diptych mode and restores the first source photo as a standalone frame. */
+    fun exitHalfFrameDiptych() {
+        val first = diptychSources?.first ?: return
+        diptychSources = null
+        open(first)
+        showMessage(tr("已退出半格双拼，恢复为第一张照片"))
     }
 
     /**
@@ -374,7 +480,7 @@ class EditorViewModel internal constructor(private val app: Application, startEn
                 rawDevelopment = RawDevelopmentMode.NEUTRAL, rawAutoExposure = true, rawExposureEv = 0.0,
                 quarterTurns = 0, flipH = false,
                 cropX = 0.0, cropY = 0.0, cropW = 1.0, cropH = 1.0, cropAspect = 0.0,
-                filmEdge = false,
+                filmEdge = false, edgePair = false, dateTextB = "",
             ).let { Edit.withShooting(it, nextExif) }.let { if (it.dateText.isEmpty()) it.copy(dateImprint = false) else it }
                 // A border that crops or sets a film edge belongs to the last photo's
                 // geometry; a pure paper frame (data bar, mat) carries over as a look.
@@ -383,7 +489,19 @@ class EditorViewModel internal constructor(private val app: Application, startEn
                     if (wb == null && p != null && (p.edge != null || p.crop > 0)) it.copy(frame = FrameSpec(), borderId = "none") else it
                 })
             // Upstream PR #53: the chosen pair only for a photo with no saved edit.
-            val look = if (wb == null) withNewPhotoStocks(carried) else carried
+            // Smart Source Routing (v0.5): non-RAW phone JPEGs/HEICs start on gentle everyday
+            // colour negative ("lab_daily" at 70% finish) when the user hasn't explicitly pinned
+            // new_photo_mode; RAW/DNG files always keep neutral decode for pro workflows.
+            val baseLook = if (wb == null) withNewPhotoStocks(carried) else carried
+                    val smartStyled = wb == null && savedEdit == null && change == null && !raw &&
+                        !prefs.contains("new_photo_mode") && !prefs.contains("default_film") &&
+                        prefs.getBoolean("smart_phone_film", true)
+                    val look = if (smartStyled) {
+                Style.ALL.firstOrNull { it.id == "lab_daily" }
+                    ?.atStrength(0.7f.toDouble())
+                    ?.applyTo(baseLook, _ui.value.catalog)
+                    ?: baseLook
+            } else baseLook
             val (wbK, wbTint) = wb ?: (0.0 to 0.0)
             val handle: Long
             if (raw) {
@@ -491,8 +609,12 @@ class EditorViewModel internal constructor(private val app: Application, startEn
                     sourceExif = nextExif
                     lastOpenedAny = true
                     if (resetHistory) {
-                        openedEdit = NewPhotoDefaults.startingEdit(_ui.value.catalog, prefs, nextExif, edit)
+                        val initialEdit = NewPhotoDefaults.startingEdit(_ui.value.catalog, prefs, nextExif, edit)
+                        openedEdit = initialEdit
                         history.clear()
+                        if (smartStyled && initialEdit != edit) {
+                            history.recordSeparate(initialEdit, edit)
+                        }
                     }
                     val historyMove = change?.historyMove
                     val adoption = historyMove?.let { moveHistory(it, _ui.value.edit) }
@@ -501,7 +623,11 @@ class EditorViewModel internal constructor(private val app: Application, startEn
                         rememberPair(_ui.value.edit, edit)
                     }
                     frameEdits.opened(frameId, edit, nextUi.source!!.wbK, nextUi.source.wbTint, reopening = !resetHistory)
-                    _ui.value = nextUi.copy(canUndo = history.canUndo, canRedo = history.canRedo)
+                    _ui.value = nextUi.copy(
+                        canUndo = history.canUndo,
+                        canRedo = history.canRedo,
+                        hasDiptychSources = diptychSources != null,
+                    )
                     saveEditorState()
                     updateHistoryAdoption(historyMove, adoption)
                     cardCache.evictAll()
@@ -1009,13 +1135,61 @@ class EditorViewModel internal constructor(private val app: Application, startEn
         update(preset.applyTo(_ui.value.edit))
     }
 
-    /** A one-tap style (Styles.kt): film, paper, print, effects and its finish together. */
+    /** A one-tap style (Styles.kt): film, paper, print, effects and its finish (plus optional scene border). */
     fun applyStyle(style: Style) {
-        val next = style.applyTo(_ui.value.edit, _ui.value.catalog) ?: run {
+        val state = _ui.value
+        val src = state.source
+        val next = style.applyTo(
+            edit = state.edit,
+            catalog = state.catalog,
+            srcW = src?.width ?: 0,
+            srcH = src?.height ?: 0,
+            includeBorder = style.borderId != null,
+        ) ?: run {
             _ui.update { it.copy(message = tr("这个风格用的胶片不在当前版本里")) }
             return
         }
         update(next)
+    }
+
+    /** Automatically mounts a film stock when the user turns on a film border or date stamp from 胶片「无」. */
+    fun ensureFilmReady(e: Edit): Edit {
+        if (!e.noFilm) return e
+        val catalog = _ui.value.catalog
+        val mounted = withFilm(e, catalog, e.film)?.copy(
+            digitalIntermediate = false,
+            unsharpAmount = if (e.effectsNone) Edit.SCAN_UNSHARP else e.unsharpAmount,
+        ) ?: e.copy(noFilm = false, digitalIntermediate = false)
+        return catalog.normalize(mounted)
+    }
+
+    /** Renders an opt-in editorial Recipe Share Card (`SPK3` QR) to `cacheDir/share/` for sharing. */
+    suspend fun createRecipeShareCardFile(title: String = ""): File? {
+        val state = _ui.value
+        val bmp = state.image ?: return null
+        if (bmp.isRecycled) return null
+        return try {
+            val copy = withContext(EngineThread.dispatcher) {
+                if (bmp.isRecycled) null else bmp.copy(Bitmap.Config.ARGB_8888, false)
+            } ?: return null
+            withContext(Dispatchers.Default) {
+                val card = try {
+                    SpkQrCodec.renderRecipeShareCard(copy, state.edit, state.catalog, title, context = app)
+                } finally {
+                    copy.recycle()
+                }
+                try {
+                    SpkQrCodec.writeRecipeCardToShareCache(app, card, state.edit.film)
+                } finally {
+                    card.recycle()
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            showMessage(tr("生成配方分享卡失败：{0}", e.message ?: "error"))
+            null
+        }
     }
 
     fun deletePreset(name: String) = _ui.update { it.copy(presets = presetStore.delete(name)) }
@@ -1093,6 +1267,14 @@ class EditorViewModel internal constructor(private val app: Application, startEn
         previewPublication.request(next ?: wanted)
         cancelStalePreview()
         renders.trySend(Unit)
+    }
+
+    /** Commits an active preview override (e.g. when saving directly while previewing a strip in 暗房助手). */
+    fun commitPreviewOverrideIfPresent(): Boolean {
+        val pending = override ?: return false
+        override = null
+        update(pending)
+        return true
     }
 
     /** Drops the override (a real edit, an open, an export): the screen goes back to the current edit. */
@@ -1398,6 +1580,9 @@ class EditorViewModel internal constructor(private val app: Application, startEn
             val scale = SourceLoader.fitScale(src.sourceWidth, src.sourceHeight, state.workingEdge, state.maxPixels)
             (src.sourceWidth * scale * src.sourceHeight * scale).toLong()
         } else 0
+        AestheticTwin.of(app).observe(state.edit, state.catalog)
+        val isSlide = state.catalog.film(state.edit.film)?.positive == true
+        val wantUltraHdr = UltraHdrWriter.shouldAttach(state.ultraHdrMode, isSlideFilm = isSlide, noFilm = state.edit.noFilm)
         val job = ProcessingJob(
             id = host.queue.nextId(), uri = uri.toString(), name = src.name, raw = src.kind == "raw",
             editJson = state.edit.toJson().toString(), wbK = src.wbK, wbTint = src.wbTint,
@@ -1409,6 +1594,7 @@ class EditorViewModel internal constructor(private val app: Application, startEn
             filmLabel = if (state.edit.noFilm) "" else state.catalog.film(state.edit.film)?.label ?: "",
             wideGamut = state.wideGamut,
             highlightStops = state.highlightStops,
+            ultraHdr = wantUltraHdr,
         )
         host.queue.enqueue(job)
         log("queued ${job.label} ${src.width}x${src.height}")
@@ -1434,6 +1620,9 @@ class EditorViewModel internal constructor(private val app: Application, startEn
         val effectiveCap = if (canTile) {
             maxOf(state.maxPixels, DeviceProfile.maxTiledExportPixels(DeviceProfile.availableMemory(app)))
         } else state.maxPixels
+        AestheticTwin.of(app).observe(state.edit, state.catalog)
+        val isSlide = state.catalog.film(state.edit.film)?.positive == true
+        val wantUltraHdr = UltraHdrWriter.shouldAttach(state.ultraHdrMode, isSlideFilm = isSlide, noFilm = state.edit.noFilm)
         val job = ProcessingJob(
             id = host.queue.nextId(), uri = uri.toString(), name = src.name, raw = src.kind == "raw",
             editJson = state.edit.toJson().toString(), wbK = src.wbK, wbTint = src.wbTint,
@@ -1446,6 +1635,7 @@ class EditorViewModel internal constructor(private val app: Application, startEn
             wideGamut = state.wideGamut,
             highlightStops = state.highlightStops,
             extreme = true,
+            ultraHdr = wantUltraHdr,
         )
         host.queue.enqueue(job)
         log("queued ${job.label} ${sw}x$sh")
@@ -1487,6 +1677,11 @@ class EditorViewModel internal constructor(private val app: Application, startEn
     fun setWideGamut(on: Boolean) {
         prefs.edit().putBoolean("wide_gamut", on).apply()
         _ui.update { it.copy(wideGamut = on) }
+    }
+
+    fun setUltraHdrMode(mode: UltraHdrMode) {
+        prefs.edit().putString(UltraHdrWriter.PREF_KEY, mode.wire).apply()
+        _ui.update { it.copy(ultraHdrMode = mode) }
     }
 
     fun setWysiwygGamut(on: Boolean) {

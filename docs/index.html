@@ -3,15 +3,15 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Spektralab-X · Android 物理光谱胶片暗房与 AI 冲印导演</title>
-<meta name="description" content="Spektralab-X 用实测的胶片与相纸光谱数据，在 Android 手机上按曝光、显影、放大、扫描顺序冲印 RAW 与手机照片；内置端侧 AI 光谱暗房导演、参考图胶片反解仿色与 50 MP 分块极致渲染。免费，开源。">
+<title>Spektralab-X · Android 胶片与相纸光谱暗房</title>
+<meta name="description" content="Spektralab-X 用实测的胶片与相纸光谱数据，在 Android 手机上按曝光、显影、放大、扫描顺序冲印 RAW 与手机照片；支持试冲小样对比、参考图仿色与 50 MP 原图导出。免费，开源。">
 <meta name="theme-color" content="#050505">
 <meta name="color-scheme" content="dark">
 <link rel="icon" href="site/mark.svg" type="image/svg+xml">
 <link rel="canonical" href="https://dear-ded.github.io/Spektralab-X/">
 <meta property="og:type" content="website">
-<meta property="og:title" content="Spektralab-X · Android 物理光谱胶片暗房与 AI 冲印导演">
-<meta property="og:description" content="实测光谱胶片与相纸冲印，内置端侧 AI 暗房导演、三联试条、参考图 3D 最优传输仿色与 50 MP 原图导出。">
+<meta property="og:title" content="Spektralab-X · Android 胶片与相纸光谱暗房">
+<meta property="og:description" content="用实测胶片与相纸光谱数据冲印 RAW 与手机照片，内置试冲小样、参考图胶片仿色与 50 MP 原图导出。">
 <meta property="og:url" content="https://dear-ded.github.io/Spektralab-X/">
 <meta property="og:image" content="https://dear-ded.github.io/Spektralab-X/images/social-preview.png">
 <meta name="twitter:card" content="summary_large_image">
@@ -31,7 +31,7 @@
   </a>
   <nav class="nav__links" aria-label="页面导航">
     <a href="#films">胶片</a>
-    <a href="#director">AI 导演</a>
+    <a href="#director">试冲</a>
     <a href="#develop">冲印</a>
     <a href="#halation">光晕</a>
     <a href="#app">应用</a>
@@ -52,10 +52,10 @@
   <div class="hero__copy">
     <p class="hero__kicker"><span class="spec-dot" aria-hidden="true"></span><span data-release-version>alpha v0.4.00</span> · Android 10+</p>
     <h1 class="hero__title">Spektralab-X</h1>
-    <p class="hero__line">把物理胶片暗房与 AI 冲印师装进手机。</p>
+    <p class="hero__line">把一间胶片暗房装进手机。</p>
     <div class="hero__cta">
       <a class="btn btn--light" href="https://github.com/Dear-Ded/Spektralab-X/releases/download/v0.4.00-alpha/Spektralab-X-0.4.00-alpha-arm64-v8a.apk" data-apk-link>下载 APK<span class="btn__meta" data-apk-meta>37 MB</span></a>
-      <a class="btn btn--glass" href="#director">了解 AI 导演</a>
+      <a class="btn btn--glass" href="#director">看试冲小样</a>
       <a class="btn btn--glass" href="https://github.com/Dear-Ded/Spektralab-X">GitHub</a>
     </div>
   </div>
@@ -99,78 +99,75 @@
   </div>
 </section>
 
-<!-- 3.5 · Spektra AI Director: dual-engine optical darkroom brain -->
+<!-- 3.5 · Contact sheet & reference film matching -->
 <section class="director" id="director" data-director aria-labelledby="director-h">
   <div class="director__intro">
-    <h2 id="director-h">暗房里多了一位冲印导演。</h2>
-    <p>端侧光学引擎在 25 毫秒内完成亚当斯十区曝光测光、色偏诊断与天空、肤色、主体锚点识别，不联网即可直出三联暗房试条与自动滤色头配平；遇到心仪样片，还可直接逆向反解出物理胶片配方。</p>
+    <h2 id="director-h">先印三张小样，再决定怎么放。</h2>
+    <p>在暗房里，没人上来就拧十几个旋钮。打开照片，暗房助手先根据现场光线配平曝光与偏色，印出自然日常、电影冷暖与黑白银盐三张接触印相小样；遇到喜欢的参考样片，也能直接比对出接近的胶卷、相纸与滤色头组合。</p>
   </div>
 
   <div class="director__bench">
     <div class="director__stage">
       <div class="director__frame">
-        <img class="director__img is-on" data-director-img="0" src="site/img/strip-dunes-portra400.webp" width="1200" height="800" alt="自然纪实试条：Kodak Portra 400 配 Supra Endura 相纸" loading="lazy" decoding="async">
-        <img class="director__img" data-director-img="1" src="site/img/strip-dunes-cinestill800t.webp" width="1200" height="800" alt="电影叙事试条：CineStill 800T 钨丝灯电影负片" loading="lazy" decoding="async">
-        <img class="director__img" data-director-img="2" src="site/img/strip-dunes-trix400.webp" width="1200" height="800" alt="大师银盐试条：Kodak Tri-X 400 黑白银盐" loading="lazy" decoding="async">
+        <img class="director__img is-on" data-director-img="0" src="site/img/strip-dunes-portra400.webp" width="1200" height="800" alt="自然日常小样：Kodak Portra 400 配 Supra Endura 相纸" loading="lazy" decoding="async">
+        <img class="director__img" data-director-img="1" src="site/img/strip-dunes-cinestill800t.webp" width="1200" height="800" alt="电影冷暖小样：CineStill 800T 钨丝灯电影负片" loading="lazy" decoding="async">
+        <img class="director__img" data-director-img="2" src="site/img/strip-dunes-trix400.webp" width="1200" height="800" alt="黑白银盐小样：Kodak Tri-X 400 黑白银盐" loading="lazy" decoding="async">
         <div class="director__hud">
-          <span class="director__badge" data-director-anchor>天空锚点 · 压光 -0.35 EV</span>
-          <span class="director__badge" data-director-meter>动态范围 7.4 EV · 中灰 Zone V</span>
+          <span class="director__badge" data-director-anchor>天空压光 -0.35 EV</span>
+          <span class="director__badge" data-director-meter>放大机滤色头 Y -4 · M +1</span>
         </div>
       </div>
 
-      <div class="director__telemetry" aria-label="区域曝光制分布与试条浓度">
-        <div class="zones" role="img" aria-label="亚当斯十区曝光能量分布 Zone 0 至 IX">
-          <span style="--z:18%"><i>0</i></span>
-          <span style="--z:28%"><i>I</i></span>
-          <span style="--z:44%"><i>II</i></span>
-          <span style="--z:68%"><i>III</i></span>
-          <span style="--z:84%"><i>IV</i></span>
-          <span class="is-mid" style="--z:96%"><i>V</i></span>
-          <span style="--z:88%"><i>VI</i></span>
-          <span style="--z:64%"><i>VII</i></span>
-          <span style="--z:38%"><i>VIII</i></span>
-          <span style="--z:16%"><i>IX</i></span>
-        </div>
+      <div class="director__telemetry" aria-label="印相滤色头读数与冲印浓淡">
+        <dl class="enlarger-head" data-enlarger-head>
+          <div><dt>曝光补偿</dt><dd data-head-ev>+0.2 EV</dd></div>
+          <div><dt>黄滤镜 Y</dt><dd data-head-y>-4 CC</dd></div>
+          <div><dt>品红滤镜 M</dt><dd data-head-m>+1 CC</dd></div>
+          <div><dt>高光/颗粒</dt><dd data-head-fx>柔和保高光</dd></div>
+        </dl>
         <div class="director__dial">
-          <label for="director-strength"><span>试条冲印浓度</span><b data-director-pct>100%</b></label>
+          <label for="director-strength"><span>冲印浓淡</span><b data-director-pct>100%</b></label>
           <input id="director-strength" type="range" min="0" max="150" value="100" data-director-range>
         </div>
       </div>
     </div>
 
     <div class="director__rail">
-      <div class="director__strips" role="tablist" aria-label="三联暗房试条">
+      <div class="director__strips" role="tablist" aria-label="试冲小样">
         <button type="button" role="tab" aria-selected="true" class="strip-card is-on" data-strip="0"
-                data-anchor="天空锚点 · 压光 -0.35 EV" data-meter="动态范围 7.4 EV · 中灰 Zone V"
+                data-anchor="天空压光 -0.35 EV" data-meter="放大机滤色头 Y -4 · M +1"
+                data-ev="+0.2 EV" data-y="-4 CC" data-m="+1 CC" data-fx="柔和保高光"
                 data-recipe="Kodak Portra 400 · Supra Endura · EV +0.2 · Y -4 CC · M +1 CC"
-                data-note="保留沙脊暖金与阴影层次，放大机轻微减黄稳住高光纯净度。">
+                data-note="保留沙脊暖金与阴影层次，放大机轻微减黄稳住高光干净度。">
           <img src="site/img/strip-dunes-portra400.webp" width="240" height="160" alt="" loading="lazy">
           <span class="strip-card__body">
-            <b>自然纪实</b>
+            <b>自然日常</b>
             <small>Portra 400 · Supra Endura</small>
           </span>
           <span class="strip-card__cc">Y-4 M+1</span>
         </button>
 
         <button type="button" role="tab" aria-selected="false" class="strip-card" data-strip="1"
-                data-anchor="高光轮廓 · 去防光晕红晕" data-meter="钨丝灯冷调 · 阴影分离 +12"
+                data-anchor="高光边缘红晕" data-meter="钨丝灯冷调 · 阴影压实"
+                data-ev="-0.2 EV" data-y="+8 CC" data-m="0 CC" data-fx="光晕 1.25"
                 data-recipe="CineStill 800T · Endura Premier · EV -0.2 · Y +8 CC · 光晕 1.25"
-                data-note="压低天空照度拉开冷暖反差，释放无防光晕层特有的边缘暖红散射。">
+                data-note="压低天空照度拉开冷暖反差，呈现无防光晕层特有的边缘暖红散射。">
           <img src="site/img/strip-dunes-cinestill800t.webp" width="240" height="160" alt="" loading="lazy">
           <span class="strip-card__body">
-            <b>电影叙事</b>
+            <b>电影冷暖</b>
             <small>CineStill 800T · 钨丝灯负片</small>
           </span>
           <span class="strip-card__cc">Y+8 H1.25</span>
         </button>
 
         <button type="button" role="tab" aria-selected="false" class="strip-card" data-strip="2"
-                data-anchor="沙纹质感 · 局部加光 +0.3 EV" data-meter="银盐反差 3 号滤片 · 颗粒 1.15"
+                data-anchor="沙纹局部提亮 +0.3 EV" data-meter="可变反差 3 号 · 颗粒 1.15"
+                data-ev="+0.1 EV" data-y="黄镜 W8" data-m="—" data-fx="颗粒 1.15"
                 data-recipe="Kodak Tri-X 400 · Ilford Multigrade · 黄色滤镜 W8 · 颗粒 1.15"
-                data-note="以经典银盐 S 曲线强化沙丘明暗交界线，暗部保留胶片银粒呼吸感。">
+                data-note="加黄色滤镜压稳天空，拉开沙丘明暗交界线，暗部保留银盐颗粒质感。">
           <img src="site/img/strip-dunes-trix400.webp" width="240" height="160" alt="" loading="lazy">
           <span class="strip-card__body">
-            <b>大师银盐</b>
+            <b>黑白银盐</b>
             <small>Tri-X 400 · Multigrade</small>
           </span>
           <span class="strip-card__cc">B&amp;W #3</span>
@@ -179,27 +176,27 @@
 
       <div class="director__readout" aria-live="polite">
         <p class="director__recipe" data-director-recipe>Kodak Portra 400 · Supra Endura · EV +0.2 · Y -4 CC · M +1 CC</p>
-        <p class="director__note" data-director-note>保留沙脊暖金与阴影层次，放大机轻微减黄稳住高光纯净度。</p>
+        <p class="director__note" data-director-note>保留沙脊暖金与阴影层次，放大机轻微减黄稳住高光干净度。</p>
       </div>
     </div>
   </div>
 
   <ul class="director__pillars">
     <li>
-      <b>一键离线自动校色</b>
-      端侧实时解算色温偏移与高光压缩，自动配平放大机黄、品红滤色头并生成锚点局部遮挡蒙版。
+      <b>自动校正曝光与偏色</b>
+      本地识别室内暖黄灯光与逆光高光，自动配平放大机黄、品红滤镜并单独保护人像面部与天空。
     </li>
     <li>
-      <b>参考图 3D 最优传输仿色</b>
-      任选一张样片，3D Oklab 24 方向切片最优传输自动反解最接近的胶片、相纸、曲线与冷暖分离，支持导出 <code>.spklook</code>。
+      <b>参考图胶片仿色</b>
+      选一张样片或带白边的社交平台截图，自动匹配最接近的胶卷、相纸、曲线与冷暖色调，支持导出 <code>.spklook</code>。
     </li>
     <li>
-      <b>AI 选片与整卷光色统一</b>
-      观片台内置 64 位感知哈希连拍归并、清晰度与过曝评星筛选，一键将整卷 36 张的曝光与色温拉齐。
+      <b>快速选片与整卷统一</b>
+      观片台自动归并连拍、筛出清晰照片，一键将整卷 36 张的曝光与色温拉齐。
     </li>
     <li>
-      <b>可选云端多模态精调</b>
-      支持接入自有 OpenAI、Anthropic 或 Gemini 密钥按导演意图定制冲印；预览图内存缩放至 768 px 并剥离全部 EXIF。
+      <b>可选连接模型文字微调</b>
+      接入自有 OpenAI、Anthropic 或 Gemini 密钥后，可用一句话描述光线与色调想法；预览图自动压缩并抹除拍摄位置。
     </li>
   </ul>
 </section>
@@ -267,7 +264,7 @@
       <li data-app-step="0" class="is-on"><h3>选一种风格</h3><p>87 款，每款设定好胶片、相纸和效果。拖动强度就够了。</p></li>
       <li data-app-step="1"><h3>或者，自己冲</h3><p>胶卷、相纸、曝光、效果，按暗房的顺序一步步来。</p></li>
       <li data-app-step="2"><h3>细调</h3><p>横滑选项目，用相机一样的刻度微调。曲线、色轮、蒙版都在。</p></li>
-      <li data-app-step="3"><h3>在灯箱上选片与看底片</h3><p>片条放在 5000K 灯箱上，一键切换「原胶片 C-41 橙罩底片」与「彩色胶片」，配合 AI 选片和整卷统一批量出片。</p></li>
+      <li data-app-step="3"><h3>在灯箱上选片与看底片</h3><p>片条放在 5000K 灯箱上，一键切换「原胶片 C-41 橙罩底片」与「彩色胶片」，配合快速选片和整卷统一批量出片。</p></li>
     </ol>
   </div>
 </section>

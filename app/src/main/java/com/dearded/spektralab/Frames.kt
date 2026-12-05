@@ -553,6 +553,8 @@ data class EdgeSpec(
     val realName: Boolean = true,
     /** 1..99 prints this frame number; null leaves the edit's own (0 = the seed's draw). */
     val frameNumber: Int? = null,
+    /** Two half-frames exposed 19 mm apart on one 135 strip (`overscan_pair`). */
+    val pair: Boolean = false,
 )
 
 object Borders {
@@ -626,6 +628,8 @@ object Borders {
         BorderPreset("edge_6x9", "6×9", "120 长画幅", EdgeSpec(format = "120_6x9", holes = "black"), FrameSpec()),
         BorderPreset("edge_6x17", "6×17 宽幅", "120 全景，黑色片夹", EdgeSpec(format = "120_6x17", carrier = "black", holes = "black"), FrameSpec()),
         BorderPreset("edge_half", "半格", "135 半格，竖拍一帧", EdgeSpec(format = "135_half"), FrameSpec()),
+        BorderPreset("edge_half_pair", "半格双联", "135 半格双张并排冲印，1mm 中隔墙自然渗光",
+            EdgeSpec(format = "135_half", holes = "black", fog = 0.8, pair = true), FrameSpec()),
         BorderPreset("enlarger", "暗房放大相纸", "锉开的片夹放在放大机下，白色相纸留边", EdgeSpec(mode = "filed", holes = "black", carrier = "black", fog = 0.4),
             FrameSpec("enlarger", 0.07f, 0.10f, 0.07f, paper = FrameSpec.PAPER_WHITE)),
         // Date backs (UI.md E.2): the engine burns the date into the film, upstream's faces.

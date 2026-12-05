@@ -1,4 +1,4 @@
-<a href="https://dear-ded.github.io/Spektralab-X/"><img src="docs/images/readme-banner-en.jpg" width="100%" alt="Spektralab-X: spectral film darkroom and AI Director for Android. On the right, one RAW file as a neutral decode and printed on Kodak Ektar 100"></a>
+<a href="https://dear-ded.github.io/Spektralab-X/"><img src="docs/images/readme-banner-en.jpg" width="100%" alt="Spektralab-X: spectral film darkroom for Android. On the right, one RAW file as a neutral decode and printed on Kodak Ektar 100"></a>
 
 <p align="center">
   <a href="https://github.com/Dear-Ded/Spektralab-X/releases"><img alt="Latest release" src="https://img.shields.io/github/v/release/Dear-Ded/Spektralab-X?include_prereleases&sort=semver&style=flat-square&label=release&labelColor=1b1b1e&color=3a3a3f"></a>
@@ -17,22 +17,22 @@
   <a href="README.md">简体中文</a>
 </p>
 
-Spektralab-X is an unofficial Android port and evolution of [SpektraLab](https://github.com/JamesQiu2005/SpektraLab). It processes camera RAWs and phone photos in physical darkroom order (negative exposure, development, optical enlargement onto paper, scanner readout) using measured spectral sensitivities and characteristic curves from [spektrafilm](https://github.com/andreavolpato/spektrafilm), paired with the dual-engine **Spektra AI Director**, **50 MP overlapped tiled rendering**, and **physical C-41/B&W negative scan inversion**.
+Spektralab-X is an unofficial Android port and evolution of [SpektraLab](https://github.com/JamesQiu2005/SpektraLab). It processes camera RAWs and phone photos in physical darkroom order (negative exposure, development, optical enlargement onto paper, scanner readout) using measured spectral sensitivities and characteristic curves from [spektrafilm](https://github.com/andreavolpato/spektrafilm), paired with an offline **Darkroom Assistant (contact-sheet proofs & reference film match)**, **50 MP overlapped tiled rendering**, and **physical C-41/B&W negative scan inversion**.
 
-The app is free and open-source, with no ads, accounts, or analytics. On-device optical metering, 3-strip contact sheets, and 3D reference film matching run 100 % offline; network requests only check GitHub Releases or connect to your own endpoint if you opt into BYOK cloud multimodal refinement.
+The app is free and open-source, with no ads, accounts, or analytics. Exposure/cast balancing, contact-sheet test strips, and reference film matching run 100 % offline; network requests only check GitHub Releases or connect to your own endpoint if you opt into natural-language model refinement.
 
 > [!NOTE]
-> **Latest release: `alpha v0.4.00`.** Primary device testing has been conducted on a Xiaomi 13 Ultra alongside cloud GPU parity suites; please [report issues](#reporting-problems) encountered on other devices.
+> **Latest release: `alpha v0.4.50`.** Primary device testing has been conducted on a Xiaomi 13 Ultra alongside cloud GPU parity suites; please [report issues](#reporting-problems) encountered on other devices.
 
-## Highlights in alpha v0.4.00
+## Highlights in alpha v0.4.50
 
 | Pillar | Capabilities | Execution |
 | :--- | :--- | :--- |
-| **On-Device Optical Brain** | Zone System (0–IX) metering, mired/tint cast diagnostics, and sky/face/subject spatial anchors drive **1-tap offline Auto Printer Lights** and a live **3-Strip Darkroom Contact Sheet** (`0%–150%` continuous strength interpolation) | 100 % Offline · `< 25 ms` |
-| **3D Reference Film Match** | Pick any reference photo; **3D Oklab 24-direction Sliced Optimal Transport** deconstructs its closest physical film/paper stock, Y/M printer lights, monotone curve, and split toning, exportable as `.spklook` | 100 % Offline · Zero upload |
-| **AI Light Table & Dual-Mode Lightbox** | Toggle the 5000K lightbox between **Original Negative (C-41 orange-mask backlit strip)** and **Colour Positive**; includes 64-bit `dHash` burst deduplication, sharpness/clipping star curation, **roll-wide continuity normalization**, and SAF watch-folder auto-import | On-device parallel workers |
+| **Offline Test Strips** | Instant exposure/cast reading and portrait/sky protection power **Auto Balance** and live **Contact-Sheet Test Strips** (`0%–150%` continuous strength) right under the full photo | 100 % Offline · `< 25 ms` |
+| **Reference Film Match** | Pick any reference photo or screenshot; automatically trims borders, protects skin tones, and matches the closest film/paper stock, Y/M printer lights, curve, and split toning (`.spklook` export) | 100 % Offline · Zero upload |
+| **Light Table & Dual-Mode Lightbox** | Toggle the 5000K lightbox between **Original Negative (C-41 orange-mask backlit strip)** and **Colour Positive**; includes burst deduplication, sharpness/clipping quick culling, **roll-wide continuity**, and SAF watch-folder auto-import | On-device parallel workers |
 | **50 MP Tiled Export & Scan Inversion** | `1920×1408` raised-cosine tiled blending with outer IIR halation halos unlocks **50 MP 4:4:4 JPEG** on 128 MiB mobile GPUs; includes automatic **C-41 orange-mask negative scan inversion** | Batched Vulkan compute |
-| **Optional Cloud VLM Refinement** | Connect your own OpenAI, Anthropic, or Gemini key to steer full-pipeline recipes and anchor-bound Dodge & Burn masks from natural-language creative briefs | In-memory `768 px` EXIF-stripped WebP |
+| **Optional Text Refinement** | Connect your own OpenAI, Anthropic, or Gemini key to generate custom contact-sheet test strips from plain-language descriptions | In-memory `768 px` EXIF-stripped WebP |
 
 ## Samples
 
@@ -86,10 +86,10 @@ Since alpha v0.3.03, a new style or film develops out of the old one as in the t
 - Physical film scans: densitometric C-41 orange-mask removal and B&W negative inversion, with press-and-hold comparison against the original negative.
 - Open from the gallery, a file manager, another app's Share / Open with, or a watched SAF folder on the light table.
 
-**Spektra AI Director (Dual-Engine)**
-- On-device optical analyzer: Zone System (0–IX) metering, mired/tint cast diagnostics, and face/sky/subject spatial anchors power 1-tap offline Auto Printer Lights and a live 3-strip darkroom contact sheet.
-- Reference photo film match: 3D Oklab Sliced Optimal Transport deconstructs any reference image into its closest physical film/paper stock, printer lights, curve, and split toning, exportable as `.spklook`.
-- Optional cloud multimodal refinement: connect OpenAI, Anthropic, or Gemini-compatible models with EXIF-stripped 768px previews and natural-language creative briefs.
+**Darkroom Assistant**
+- Smart test strips: instant offline exposure/cast balancing and portrait/sky protection alongside live Natural, Cinema, and Silver B&W contact-sheet strips.
+- Reference film match: matches any reference image or screenshot to its closest physical film/paper stock, printer lights, curve, and split toning with automatic portrait skin protection, exportable as `.spklook` or QR recipe cards.
+- Optional text refinement: connect OpenAI, Anthropic, or Gemini-compatible models with EXIF-stripped 768px previews and plain-language descriptions.
 
 **Printing**
 - Colour negative, slide, black-and-white and motion-picture films, each with matching papers. Slides are scanned directly, without paper.
@@ -112,7 +112,7 @@ Since alpha v0.3.03, a new style or film develops out of the old one as in the t
 **Light table**
 - Import a roll at a time; grid of 2, 3, 4 or 6 columns; long-press and drag to select; star, pick, reject.
 - View strips on a 5000K light box with one-tap switching between **Original Negative (C-41 orange mask / B&W silver negative)** and **Colour Positive**, or switch the light box off at night.
-- Rolls are grouped by film and date automatically, loaded by hand, or auto-imported from a watched folder. Includes AI burst curation, roll-wide exposure/WB continuity normalization, group copy-paste, batch export, and contact-sheet export.
+- Rolls are grouped by film and date automatically, loaded by hand, or auto-imported from a watched folder. Includes quick burst culling, roll-wide exposure/WB continuity, group copy-paste, batch export, and contact-sheet export.
 
 **Export**
 - JPEG (sRGB or Display P3, camera, lens and exposure EXIF kept), 16-bit TIFF (sRGB, Display P3, ProPhoto RGB, Adobe RGB (1998), ICC embedded), HEIF where the phone has an encoder.

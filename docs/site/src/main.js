@@ -114,7 +114,7 @@ else {
   glc.addEventListener('pointerup', up); glc.addEventListener('pointercancel', up);
 }
 
-// ── 3.5 director: interactive 3-strip contact sheet & strength dial ─
+// ── 3.5 contact sheet: interactive 3-strip proof & strength dial ─
 const dir = $('[data-director]');
 if (dir) {
   const dImgs = $$('[data-director-img]', dir);
@@ -125,12 +125,10 @@ if (dir) {
   const dNote = $('[data-director-note]', dir);
   const dRange = $('[data-director-range]', dir);
   const dPct = $('[data-director-pct]', dir);
-  const zoneBars = $$('.zones span', dir);
-  const ZONES = [
-    [18, 28, 44, 68, 84, 96, 88, 64, 38, 16],
-    [26, 42, 60, 74, 82, 86, 62, 48, 72, 34],
-    [22, 36, 58, 82, 90, 94, 80, 68, 42, 20],
-  ];
+  const headEv = $('[data-head-ev]', dir);
+  const headY = $('[data-head-y]', dir);
+  const headM = $('[data-head-m]', dir);
+  const headFx = $('[data-head-fx]', dir);
   let curStrip = 0;
   const applyStrength = v => {
     const k = v / 100;
@@ -154,9 +152,11 @@ if (dir) {
       if (dMeter) dMeter.textContent = card.dataset.meter || '';
       if (dRecipe) dRecipe.textContent = card.dataset.recipe || '';
       if (dNote) dNote.textContent = card.dataset.note || '';
+      if (headEv) headEv.textContent = card.dataset.ev || '';
+      if (headY) headY.textContent = card.dataset.y || '';
+      if (headM) headM.textContent = card.dataset.m || '';
+      if (headFx) headFx.textContent = card.dataset.fx || '';
     }
-    const zs = ZONES[idx] || ZONES[0];
-    zoneBars.forEach((b, j) => b.style.setProperty('--z', `${zs[j] || 30}%`));
     if (dRange) applyStrength(+dRange.value);
   };
   dCards.forEach((c, idx) => c.addEventListener('click', () => pickStrip(idx)));

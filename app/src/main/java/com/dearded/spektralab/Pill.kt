@@ -233,7 +233,13 @@ internal fun GroupLabel(text: String, modifier: Modifier = Modifier) {
 
 /** A text action without a container: 48 dp tall, white 92 %, a Layer1 pill only while pressed. */
 @Composable
-internal fun QuietButton(text: String, enabled: Boolean = true, modifier: Modifier = Modifier, onClick: () -> Unit) {
+internal fun QuietButton(
+    text: String,
+    enabled: Boolean = true,
+    modifier: Modifier = Modifier,
+    color: Color = Palette.OnSurface,
+    onClick: () -> Unit,
+) {
     val press = remember { MutableInteractionSource() }
     Box(
         modifier.heightIn(min = 48.dp).clip(Corners.m)
@@ -242,7 +248,7 @@ internal fun QuietButton(text: String, enabled: Boolean = true, modifier: Modifi
         contentAlignment = Alignment.Center,
     ) {
         Text(text, style = MaterialTheme.typography.labelLarge,
-            color = if (enabled) Palette.OnSurface else Palette.OnSurfaceSoft.copy(alpha = 0.45f))
+            color = if (enabled) color else Palette.OnSurfaceSoft.copy(alpha = 0.45f))
     }
 }
 

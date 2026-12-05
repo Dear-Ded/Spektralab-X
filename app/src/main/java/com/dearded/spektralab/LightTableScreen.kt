@@ -122,8 +122,17 @@ fun LightTableScreen(
 
     LaunchedEffect(state.message) {
         state.message?.let {
-            snackbar.showSnackbar(it)
+            val offerUndo = state.canUndoCurate
+            val res = snackbar.showSnackbar(
+                message = it,
+                actionLabel = if (offerUndo) tr("撤销") else null,
+                duration = if (offerUndo) androidx.compose.material3.SnackbarDuration.Long
+                    else androidx.compose.material3.SnackbarDuration.Short,
+            )
             table.consumeMessage()
+            if (offerUndo && res == androidx.compose.material3.SnackbarResult.ActionPerformed) {
+                table.undoLastCurate()
+            }
         }
     }
     BackHandler(enabled = selecting) { table.clearSelection() }
@@ -151,10 +160,15 @@ fun LightTableScreen(
                 if (selecting) {
                     QuietButton(tr("全选")) { table.selectAll(visible.map { it.id }) }
                 } else if (visible.isNotEmpty()) {
-                    QuietButton(
-                        if (state.curating) tr("分析中…") else tr("AI 选片"),
-                        enabled = !state.curating && state.importing == 0,
-                    ) { table.aiCurateFrames(visible) }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        QuietButton(tr("选择"), enabled = state.importing == 0) {
+                            table.selectAll(listOf(visible.first().id))
+                        }
+                        QuietButton(
+                            if (state.curating) tr("筛选中…") else tr("快速选片"),
+                            enabled = !state.curating && state.importing == 0,
+                        ) { table.aiCurateFrames(visible) }
+                    }
                 }
             },
         )
@@ -172,12 +186,12 @@ fun LightTableScreen(
                 val editorVm: EditorViewModel = androidx.lifecycle.viewmodel.compose.viewModel()
                 val editorUi by editorVm.ui.collectAsState()
                 FloatingBar(scroll = true) {
-                    QuietButton(tr("AI 选片"), enabled = !state.curating) { table.aiCurateFrames(chosen) }
+                    QuietButton(tr("快速选片"), enabled = !state.curating) { table.aiCurateFrames(chosen) }
                     QuietButton(tr("整卷统一"), enabled = !state.curating && chosen.size >= 2) {
                         table.aiNormalizeRollContinuity(chosen, editorUi.catalog)
                     }
                     selectionActions(chosen)
-                    QuietButton(tr("移出观片台"), onClick = table::removeSelected)
+                    QuietButton(tr("移出观片台"), color = Palette.Warning, onClick = table::removeSelected)
                 }
             }
         }

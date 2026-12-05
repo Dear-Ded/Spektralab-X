@@ -36,7 +36,7 @@ internal object BorderGroups {
 
     private val FILM = setOf(
         "scan135", "filed", "6x6", "645", "leak", "xpan", "edge135_name", "edge135_black", "edge135_num",
-        "edge_6x7", "edge_6x8", "edge_6x9", "edge_6x17", "edge_half", "enlarger", "date_lcd", "date_data",
+        "edge_6x7", "edge_6x8", "edge_6x9", "edge_6x17", "edge_half", "edge_half_pair", "enlarger", "date_lcd", "date_data",
     )
     private val INSTANT = setOf(
         "instant_sq", "instant_mini", "instant_600", "instax_square", "instax_wide", "polaroid_go", "instax_mini_black",
@@ -80,13 +80,13 @@ internal fun BorderPicker(
         contentPadding = androidx.compose.foundation.layout.PaddingValues(vertical = 4.dp)) {
         items(list.size, key = { list[it].id }) { i ->
             val p = list[i]
-            BorderCard(p, selected = current == p.id, enabled = enabled && !(noFilm && p.edge != null), photo = photo) {
+            BorderCard(p, selected = current == p.id, enabled = enabled, photo = photo) {
                 if (current != p.id) { Feedback.play(view, Cue.Pick); onPick(p) }
             }
         }
     }
     if (noFilm && BorderGroups.inGroup(group).any { it.edge != null })
-        Hint(tr("没有选胶卷，带片边的款式不能选。"))
+        Hint(tr("点选带胶片片边的款式时将自动装入默认胶卷。"))
 }
 
 /** One border style: its miniature (88 dp) and its name under it; the chosen one ringed. */
@@ -147,9 +147,30 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.borderMiniature(p: 
             }
         }
     } else if (p.id != "none") drawRect(paper, card.topLeft, card.size)
-    // The picture.
+    // The picture (or two side-by-side half-frame windows separated by a 1 mm septum wall for pair presets).
     val r = f.radius * minOf(pic.width, pic.height)
-    if (photo != null) {
+    if (p.edge?.pair == true) {
+        val gap = (pic.width / 37f).coerceAtLeast(1.8f)
+        val halfW = (pic.width - gap) / 2f
+        val leftGate = androidx.compose.ui.geometry.Rect(pic.left, pic.top, pic.left + halfW, pic.bottom)
+        val rightGate = androidx.compose.ui.geometry.Rect(pic.right - halfW, pic.top, pic.right, pic.bottom)
+        for ((idx, gate) in listOf(leftGate, rightGate).withIndex()) {
+            if (photo != null) {
+                clipPath(androidx.compose.ui.graphics.Path().apply { addRoundRect(androidx.compose.ui.geometry.RoundRect(gate, androidx.compose.ui.geometry.CornerRadius(1.5f))) }) {
+                    drawImage(photo, dstOffset = androidx.compose.ui.unit.IntOffset(gate.left.toInt(), gate.top.toInt()),
+                        dstSize = androidx.compose.ui.unit.IntSize(gate.width.toInt().coerceAtLeast(1), gate.height.toInt().coerceAtLeast(1)),
+                        alpha = if (idx == 0) 1f else 0.88f)
+                }
+            } else {
+                drawRoundRect(androidx.compose.ui.graphics.Color(if (idx == 0) 0xFF726D64 else 0xFF605C54),
+                    gate.topLeft, gate.size, androidx.compose.ui.geometry.CornerRadius(1.5f))
+            }
+        }
+        // Subtle warm halation glow across the 1 mm septum wall
+        drawRect(androidx.compose.ui.graphics.Color(0x55D2694F),
+            androidx.compose.ui.geometry.Offset(leftGate.right, pic.top),
+            androidx.compose.ui.geometry.Size(gap, pic.height))
+    } else if (photo != null) {
         clipPath(androidx.compose.ui.graphics.Path().apply { addRoundRect(androidx.compose.ui.geometry.RoundRect(pic, androidx.compose.ui.geometry.CornerRadius(r))) }) {
             drawImage(photo, dstOffset = androidx.compose.ui.unit.IntOffset(pic.left.toInt(), pic.top.toInt()),
                 dstSize = androidx.compose.ui.unit.IntSize(pic.width.toInt().coerceAtLeast(1), pic.height.toInt().coerceAtLeast(1)))

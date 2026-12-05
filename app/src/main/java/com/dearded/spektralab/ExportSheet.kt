@@ -45,6 +45,13 @@ internal sealed interface SaveChoice {
 internal fun ExportSheet(
     heif: Boolean,
     proofEnabled: Boolean,
+    sourceWidth: Int = 0,
+    sourceHeight: Int = 0,
+    wideGamut: Boolean = true,
+    ultraHdrSupported: Boolean = UltraHdrWriter.isSupported(),
+    ultraHdrMode: UltraHdrMode = UltraHdrMode.AUTO_SLIDE,
+    onUltraHdrMode: (UltraHdrMode) -> Unit = {},
+    onShareRecipeCard: (() -> Unit)? = null,
     onProof: (String) -> Unit,
     onDismiss: () -> Unit,
     onSave: (SaveChoice) -> Unit,
@@ -87,26 +94,82 @@ internal fun ExportSheet(
             when (format) {
                 ExportFormat.TIFF -> Segmented(listOf("sRGB", "P3", "ProPhoto", "Adobe RGB"), space, true) { space = it; Feedback.play(view, Cue.Detent) }
                 ExportFormat.HEIF -> {}
-                else -> Segmented(listOf(tr("原尺寸"), tr("适合分享"), tr("最高画质")), jpegSize, true) { jpegSize = it; Feedback.play(view, Cue.Detent) }
-            }
-            Spacer(Modifier.height(18.dp))
-            androidx.compose.material3.Button(
-                onClick = {
-                    onSave(when (format) {
-                        ExportFormat.TIFF -> SaveChoice.File(ExportFormat.TIFF, ExportSize.FULL, spaces[space])
-                        ExportFormat.HEIF -> SaveChoice.File(ExportFormat.HEIF, ExportSize.FULL)
-                        else -> when (jpegSize) {
-                            1 -> SaveChoice.File(ExportFormat.JPEG, ExportSize.SHARE)
-                            2 -> SaveChoice.Highest
-                            else -> SaveChoice.File(ExportFormat.JPEG, ExportSize.FULL)
+                else -> {
+                    Segmented(listOf(tr("原尺寸"), tr("适合分享"), tr("最高画质")), jpegSize, true) { jpegSize = it; Feedback.play(view, Cue.Detent) }
+                    if (ultraHdrSupported) {
+                        Spacer(Modifier.height(10.dp))
+                        val hdrLabels = listOf(tr("反转片透光"), tr("全部透光"), tr("标准 SDR"))
+                        val hdrModes = listOf(UltraHdrMode.AUTO_SLIDE, UltraHdrMode.ON, UltraHdrMode.OFF)
+                        Segmented(hdrLabels, hdrModes.indexOf(ultraHdrMode).coerceAtLeast(0), true) { idx ->
+                            onUltraHdrMode(hdrModes[idx])
+                            Feedback.play(view, Cue.Detent)
                         }
-                    })
-                },
+                    }
+                }
+            }
+            val specLine = buildList {
+                if (sourceWidth > 0 && sourceHeight > 0) {
+                    val longEdge = maxOf(sourceWidth, sourceHeight)
+                    if (format == ExportFormat.JPEG && jpegSize == 1 && longEdge > 2048) {
+                        val s = 2048.0 / longEdge
+                        val w = (sourceWidth * s).toInt().coerceAtLeast(1)
+                        val h = (sourceHeight * s).toInt().coerceAtLeast(1)
+                        add("$w × $h px")
+                    } else if (format == ExportFormat.JPEG && jpegSize == 2) {
+                        add(tr("最高 50 MP 分块原图"))
+                    } else {
+                        add("$sourceWidth × $sourceHeight px")
+                    }
+                }
+                when (format) {
+                    ExportFormat.TIFF -> add(listOf("sRGB", "Display P3", "ProPhoto RGB", "Adobe RGB")[space])
+                    ExportFormat.HEIF -> add(if (wideGamut) "Display P3" else "sRGB")
+                    else -> {
+                        add(if (wideGamut) "Display P3" else "sRGB")
+                        if (ultraHdrSupported && ultraHdrMode != UltraHdrMode.OFF) {
+                            add(if (ultraHdrMode == UltraHdrMode.ON) "Ultra HDR" else tr("反转片 Ultra HDR"))
+                        }
+                    }
+                }
+            }.joinToString(" · ")
+            if (specLine.isNotEmpty()) {
+                Spacer(Modifier.height(10.dp))
+                Text(specLine, style = Readout, color = Palette.OnSurfaceSoft)
+            }
+            Spacer(Modifier.height(16.dp))
+            PrimaryButton(
+                text = tr("保存到相册"),
                 modifier = Modifier.fillMaxWidth().height(52.dp),
-            ) { Text(tr("保存"), style = MaterialTheme.typography.titleMedium) }
-            Row(Modifier.fillMaxWidth().padding(top = 6.dp), horizontalArrangement = Arrangement.Center) {
-                for (target in listOf("sRGB", "Display P3")) TextButton(enabled = proofEnabled, onClick = { onProof(target) }) {
-                    Text(tr("JPEG 颜色预览 · {0}", target), style = MaterialTheme.typography.labelMedium, color = Palette.OnSurfaceSoft)
+            ) {
+                onSave(when (format) {
+                    ExportFormat.TIFF -> SaveChoice.File(ExportFormat.TIFF, ExportSize.FULL, spaces[space])
+                    ExportFormat.HEIF -> SaveChoice.File(ExportFormat.HEIF, ExportSize.FULL)
+                    else -> when (jpegSize) {
+                        1 -> SaveChoice.File(ExportFormat.JPEG, ExportSize.SHARE)
+                        2 -> SaveChoice.Highest
+                        else -> SaveChoice.File(ExportFormat.JPEG, ExportSize.FULL)
+                    }
+                })
+            }
+            if (onShareRecipeCard != null) {
+                Spacer(Modifier.height(8.dp))
+                TonalButton(
+                    text = tr("生成胶片配方二维码分享卡"),
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = onShareRecipeCard,
+                )
+            }
+            Row(
+                Modifier.fillMaxWidth().padding(top = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                for (target in listOf("sRGB", "Display P3")) {
+                    QuietButton(
+                        text = tr("颜色预览 · {0}", target),
+                        enabled = proofEnabled,
+                        modifier = Modifier.weight(1f),
+                        onClick = { onProof(target) },
+                    )
                 }
             }
         }

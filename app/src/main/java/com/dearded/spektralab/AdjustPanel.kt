@@ -60,13 +60,17 @@ internal fun AdjustPage(ui: UiState, vm: EditorViewModel, enabled: Boolean) {
     // The segment lives in the editor's nav, so 修改记录 can open this page on one.
     val nav = LocalEditorNav.current
     var seg by nav::adjustSeg
+    val assistantPort = LocalAssistant.current
 
     // One reset, for the segment on screen; the dots on the pills say which ones are changed,
     // and 重置全部 in the top bar takes everything back.
     PanelHeader(
         title = tr("调整"),
         resetLabel = tr("重置"), changed = edited[seg], enabled = enabled, onReset = { resetSegment(seg) },
-        action = assistantEntry(enabled) { nav.assistant = true },
+        action = assistantEntry(enabled) {
+            if (assistantPort != null && assistantPort !is AssistantSessionPort) nav.assistant = true
+            else nav.workbench = true
+        },
     )
     PillRow {
         segments.forEachIndexed { i, name ->
@@ -227,26 +231,42 @@ private fun Adj(label: String, value: Double, min: Double, max: Double, enabled:
 @Composable
 internal fun PageColumn(content: @Composable () -> Unit) = Column { content() }
 
-/** No photo yet: one obvious action in the middle, not directions to a corner. */
+/** No photo yet: cohesive tactile entry using the darkroom key language, sample trial & half-frame diptych. */
 @Composable
-internal fun EmptyState(onPick: () -> Unit, onLightTable: () -> Unit = {}) {
-    // UI2.md 1.1: one near-white primary action in the middle, the light table as the quiet second.
-    val press = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
-    val pressed by press.collectIsPressedAsState()
-    val scale by androidx.compose.animation.core.animateFloatAsState(
-        if (pressed) 0.96f else 1f, Motion.fastSpatial(), label = "open")
+internal fun EmptyState(
+    onPick: () -> Unit,
+    onLightTable: () -> Unit = {},
+    onSample: (() -> Unit)? = null,
+    onHalfPair: (() -> Unit)? = null,
+) {
     Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(32.dp)) {
-        androidx.compose.material3.Button(
-            onClick = onPick, interactionSource = press,
-            modifier = Modifier.height(52.dp).widthIn(min = 200.dp)
-                .graphicsLayer { scaleX = scale; scaleY = scale },
-        ) {
-            Text(tr("打开照片"), style = MaterialTheme.typography.titleMedium)
+        Text(
+            "Spektralab-X",
+            style = MaterialTheme.typography.titleMedium,
+            color = Palette.OnSurface.copy(alpha = 0.90f),
+        )
+        Spacer(Modifier.height(4.dp))
+        Text(
+            tr("实测胶片与相纸光谱冲印"),
+            style = MaterialTheme.typography.bodySmall,
+            color = Palette.OnSurfaceSoft,
+        )
+        Spacer(Modifier.height(22.dp))
+        PrimaryButton(
+            tr("打开照片"),
+            enabled = true,
+            modifier = Modifier.height(50.dp).widthIn(min = 208.dp),
+            onClick = onPick,
+        )
+        if (onSample != null || onHalfPair != null) {
+            Spacer(Modifier.height(10.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                onSample?.let { TonalButton(tr("拿样片试冲"), onClick = it) }
+                onHalfPair?.let { TonalButton(tr("半格双拼"), onClick = it) }
+            }
         }
         Spacer(Modifier.height(8.dp))
-        TextButton(onClick = onLightTable, modifier = Modifier.heightIn(min = 48.dp)) {
-            Text(tr("观片台"), color = Palette.OnSurface.copy(alpha = 0.85f))
-        }
+        QuietButton(tr("观片台"), onClick = onLightTable)
     }
 }
 

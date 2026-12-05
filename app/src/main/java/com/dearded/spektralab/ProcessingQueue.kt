@@ -102,6 +102,8 @@ data class ProcessingJob(
     val sheetFrames: Int = 0,
     /** Known opened working-source area, before SHARE or framing; 0 = unknown/legacy. */
     val workingPixels: Long = 0,
+    /** Attach ISO 21496-1 / Android 14+ `Gainmap` (Ultra HDR) to JPEG exports. */
+    val ultraHdr: Boolean = false,
 ) {
     val active get() = state == JobState.QUEUED || state == JobState.RUNNING
     val sheet get() = sheetJson.isNotEmpty()
@@ -127,6 +129,7 @@ data class ProcessingJob(
         .put("cancelledByUser", cancelledByUser)
         .put("location", location).put("extreme", extreme)
         .put("sheet", sheetJson).put("sheetFrames", sheetFrames).put("workingPixels", workingPixels)
+        .put("uhdr", ultraHdr)
 
     companion object {
         fun fromJson(o: JSONObject): ProcessingJob? = runCatching {
@@ -149,6 +152,7 @@ data class ProcessingJob(
                 location = o.optString("location"), extreme = o.optBoolean("extreme"),
                 sheetJson = o.optString("sheet"), sheetFrames = o.optInt("sheetFrames"),
                 workingPixels = o.optLong("workingPixels"),
+                ultraHdr = o.optBoolean("uhdr", false),
             )
         }.getOrNull()
     }
@@ -794,7 +798,8 @@ class ProcessingQueue(private val app: Application, private val host: EngineHost
         val autoIdtOn = app.getSharedPreferences("settings", 0).getBoolean("auto_idt", true)
         val frameSpec = FrameSpec.fromJson(job.frameJson.takeIf { it.isNotEmpty() }?.let { JSONObject(it) })
         val singleGpuMax = DeviceProfile.maxPixels(DeviceProfile.gpu(ready.deviceJson), DeviceProfile.availableMemory(app))
-        val preferTiledExtreme = job.extreme && job.format == ExportFormat.JPEG &&
+        val wantUltraHdr = job.ultraHdr && job.format == ExportFormat.JPEG && UltraHdrWriter.isSupported()
+        val preferTiledExtreme = job.extreme && job.format == ExportFormat.JPEG && !wantUltraHdr &&
             frameSpec.isNone && !edit.filmEdge && !edit.dateImprint &&
             (job.outPixels > singleGpuMax || maxPixels > singleGpuMax)
 
@@ -1033,7 +1038,7 @@ class ProcessingQueue(private val app: Application, private val host: EngineHost
                 ExportFormat.JPEG, ExportFormat.HEIF -> {
                     val heif = job.format == ExportFormat.HEIF
                     val frame = FrameSpec.fromJson(job.frameJson.takeIf { it.isNotEmpty() }?.let { JSONObject(it) })
-                    val streamProfile = if (job.extreme && !heif && frame.isNone) {
+                    val streamProfile = if (job.extreme && !heif && !wantUltraHdr && frame.isNone) {
                         if (wide) displayP3Icc() else runCatching { File(ready.dir, "io/sRGB.icc").readBytes() }.getOrNull()
                     } else null
                     if (streamProfile != null && streamProfile.isNotEmpty()) {
@@ -1085,6 +1090,7 @@ class ProcessingQueue(private val app: Application, private val host: EngineHost
                             val part = File(exportDir, "$name.part")
                             try {
                                 // The paper frame is drawn around the print here, after the engine.
+                                val frameLayout = if (frame.isNone) null else frame.layout(bitmap.width, bitmap.height)
                                 val out = if (frame.isNone) bitmap else FrameSpec.render(bitmap, frame, Caption.of(exif, job.filmLabel))
                                 try {
                                     if (heif) {
@@ -1092,14 +1098,29 @@ class ProcessingQueue(private val app: Application, private val host: EngineHost
                                         HeifExport.encode(out, part, HeifExport.exifBlock(exif, out.width, out.height, exportDir))
                                         MediaSaver.checkHeif(part, out.width, out.height)
                                     } else {
-                                        // 极致渲染: 4:4:4 through libjpeg-turbo; anything else, or a
-                                        // failure there, Bitmap.compress (4:2:0).
-                                        val full = job.extreme && encode444(job.id, out, part, wide, ready.dir)
+                                        val isSlide = ready.catalog.film(edit.film)?.positive == true
+                                        val gainmapAttached = if (wantUltraHdr) {
+                                            UltraHdrWriter.attachGainmapIfEligible(
+                                                out = out,
+                                                isSlideFilm = isSlide,
+                                                photoLeft = frameLayout?.x ?: 0,
+                                                photoTop = frameLayout?.y ?: 0,
+                                                photoWidth = bitmap.width,
+                                                photoHeight = bitmap.height,
+                                            )
+                                        } else false
+                                        // 极致渲染: 4:4:4 through libjpeg-turbo (unless Ultra HDR GainMap is attached);
+                                        // anything else, or a failure there, Bitmap.compress (which writes JPEG-R when Gainmap is present).
+                                        val full = !gainmapAttached && job.extreme && encode444(job.id, out, part, wide, ready.dir)
                                         if (!full) {
                                             val encoded = part.outputStream().use { out.compress(Bitmap.CompressFormat.JPEG, if (job.extreme) 98 else 95, it) }
                                             if (!encoded) throw EngineException(tr("JPEG 编码失败"))
                                         }
-                                        exif.applyTo(part, out.width, out.height, wide = wide)
+                                        if (gainmapAttached) {
+                                            UltraHdrWriter.applyExifPreservingUltraHdr(part, exif, out.width, out.height, wide = wide)
+                                        } else {
+                                            exif.applyTo(part, out.width, out.height, wide = wide)
+                                        }
                                         MediaSaver.checkJpeg(part, out.width, out.height)
                                     }
                                     savedDescription = "$name · ${out.width}×${out.height} · " +

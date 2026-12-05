@@ -1,6 +1,8 @@
 package com.dearded.spektralab
 
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.animation.togetherWith
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -13,9 +15,12 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.background
 import androidx.compose.foundation.systemGestureExclusion
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.indication
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
@@ -111,7 +116,7 @@ import kotlinx.coroutines.launch
 import androidx.compose.foundation.layout.windowInsetsPadding
 import java.util.Locale
 
-@OptIn(ExperimentalMaterial3Api::class, androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3Api::class, androidx.compose.foundation.layout.ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 fun EditorScreen(vm: EditorViewModel, preview: suspend (Edit) -> android.graphics.Bitmap? = vm::selectionPreview,
                  onLightTable: () -> Unit = {}) {
@@ -157,6 +162,30 @@ fun EditorScreen(vm: EditorViewModel, preview: suspend (Edit) -> android.graphic
     val pickMedia = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri: Uri? ->
         uri?.let(vm::open)
     }
+    val pickHalfPair = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(2)) { uris: List<Uri> ->
+        when {
+            uris.size >= 2 -> vm.openHalfFramePair(uris[0], uris[1])
+            uris.size == 1 -> {
+                vm.open(uris[0])
+                vm.showMessage(tr("半格双拼需要选 2 张照片；可在「边框」里继续拼入第二张"))
+            }
+        }
+    }
+    val pickSecondHalf = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri: Uri? ->
+        uri?.let(vm::appendHalfFrameSecondPhoto)
+    }
+    fun launchRecipeCardShare() {
+        snackScope.launch {
+            val file = vm.createRecipeShareCardFile() ?: return@launch
+            val shareUri = androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.share", file)
+            val send = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                type = "image/jpeg"
+                putExtra(android.content.Intent.EXTRA_STREAM, shareUri)
+                addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            context.startActivity(android.content.Intent.createChooser(send, tr("分享胶片配方卡")))
+        }
+    }
     // RAW files rarely carry an image/* type, so the document picker accepts anything.
     // It starts where the last file came from (the photo picker has no such option).
     val pickContext = androidx.compose.ui.platform.LocalContext.current
@@ -198,55 +227,129 @@ fun EditorScreen(vm: EditorViewModel, preview: suspend (Edit) -> android.graphic
     }
 
     // UI2.md 2.1: 保存 sits at the right end of the bottom toolbar, under the thumb.
+    // v0.5 Shutter-Style Save: 1-tap immediately queues full-resolution JPEG + SaveDevelop animation
+    // + recipe card action; long-press opens ExportSheet (TIFF / HEIF / 50MP Extreme / Ultra HDR / Proof).
     val reduceMotion = rememberReduceMotion()
+    fun triggerSaveDevelopAnimation() {
+        val print = ui.image
+        val from = photoBounds
+        if (print != null && from != null && saveBounds != null && !reduceMotion && !print.isRecycled) {
+            val snapshot = runCatching {
+                print.copy(android.graphics.Bitmap.Config.ARGB_8888, false)?.asImageBitmap()
+            }.getOrNull() ?: print.asImageBitmap()
+            saveShot = SaveShot(snapshot, fitted(from, print.width, print.height), saveBounds!!, from)
+        }
+    }
+    val nav = remember { EditorNav() }
+    var showChanges by remember { mutableStateOf(false) }
+    fun quickSaveJpeg() {
+        val committedPreview = vm.commitPreviewOverrideIfPresent()
+        nav.workbench = false
+        runExportWithNotice {
+            vm.export(ExportFormat.JPEG, ExportSize.FULL)
+            triggerSaveDevelopAnimation()
+            snackScope.launch {
+                vm.consumeMessage()
+                val msg = if (committedPreview) tr("已套用当前预览并开始保存（可随时撤销）")
+                else tr("已开始冲印保存（点「保存」右侧箭头可选无损格式）")
+                val res = snackbar.showSnackbar(
+                    message = msg,
+                    actionLabel = tr("分享配方卡"),
+                    duration = androidx.compose.material3.SnackbarDuration.Short,
+                )
+                if (res == androidx.compose.material3.SnackbarResult.ActionPerformed) {
+                    launchRecipeCardShare()
+                }
+            }
+        }
+    }
     val saveButton: @Composable () -> Unit = {
                     Box {
                         val savePress = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
                         val saveDown by savePress.collectIsPressedAsState()
                         val saveSink by androidx.compose.animation.core.animateFloatAsState(if (saveDown) 1f else 0f, Motion.fastEffects(), label = "save-press")
+                        val morePress = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+                        val moreDown by morePress.collectIsPressedAsState()
+                        val moreSink by androidx.compose.animation.core.animateFloatAsState(if (moreDown) 1f else 0f, Motion.fastEffects(), label = "save-more-press")
                         val saveOn = ui.hasImage && !ui.exporting
-                        androidx.compose.material3.Button(
-                            onClick = { exportMenu = true }, enabled = saveOn,
-                            interactionSource = savePress,
-                            colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = Color.Transparent,
-                                contentColor = Palette.OnAccent, disabledContainerColor = Color.Transparent, disabledContentColor = Palette.OnAccent.copy(alpha = 0.5f)),
-                            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 14.dp),
-                            modifier = Modifier.height(48.dp).onGloballyPositioned { saveBounds = it.boundsInWindow() }
-                                .drawBehind { drawKey(size.height / 2, 1f, saveSink, alpha = if (saveOn) 1f else 0.5f) },
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            modifier = Modifier.onGloballyPositioned { saveBounds = it.boundsInWindow() },
                         ) {
-                            SaveMark(jobs, savedAt)
-                            Spacer(Modifier.width(6.dp))
-                            Text(tr("保存"))
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.height(38.dp)
+                                    .drawBehind { drawKey(12.dp.toPx(), 1f, saveSink, alpha = if (saveOn) 1f else 0.5f) }
+                                    .combinedClickable(
+                                        enabled = saveOn,
+                                        interactionSource = savePress,
+                                        indication = null,
+                                        role = androidx.compose.ui.semantics.Role.Button,
+                                        onClick = { quickSaveJpeg() },
+                                        onLongClick = {
+                                            Feedback.play(exportView, Cue.LongPress)
+                                            exportMenu = true
+                                        },
+                                    )
+                                    .padding(start = 10.dp, end = 9.dp),
+                            ) {
+                                SaveMark(jobs, savedAt)
+                                Spacer(Modifier.width(5.dp))
+                                Text(
+                                    tr("保存"),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = if (saveOn) Palette.OnAccent else Palette.OnAccent.copy(alpha = 0.5f),
+                                )
+                            }
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier.height(38.dp).width(28.dp)
+                                    .drawBehind { drawKey(10.dp.toPx(), 1f, moreSink, alpha = if (saveOn) 1f else 0.5f) }
+                                    .clickable(
+                                        enabled = saveOn,
+                                        interactionSource = morePress,
+                                        indication = null,
+                                        role = androidx.compose.ui.semantics.Role.Button,
+                                        onClick = {
+                                            Feedback.play(exportView, Cue.Tab)
+                                            exportMenu = true
+                                        },
+                                    )
+                                    .semantics { contentDescription = tr("导出格式与画质") },
+                            ) {
+                                Text(
+                                    "▾",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (saveOn) Palette.OnAccent.copy(alpha = 0.85f) else Palette.OnAccent.copy(alpha = 0.4f),
+                                )
+                            }
                         }
                         if (exportMenu) ExportSheet(
                             heif = HeifExport.isSupported(),
                             proofEnabled = !ui.loadingDetail && ui.busy == null,
-                            onProof = { target -> exportMenu = false; vm.loadExportProof(target) },
+                            sourceWidth = ui.source?.width ?: 0,
+                            sourceHeight = ui.source?.height ?: 0,
+                            wideGamut = ui.wideGamut,
+                            ultraHdrMode = ui.ultraHdrMode,
+                            onUltraHdrMode = vm::setUltraHdrMode,
+                            onShareRecipeCard = { exportMenu = false; vm.commitPreviewOverrideIfPresent(); nav.workbench = false; launchRecipeCardShare() },
+                            onProof = { target -> exportMenu = false; vm.commitPreviewOverrideIfPresent(); vm.loadExportProof(target) },
                             onDismiss = { exportMenu = false },
                         ) { choice ->
                             exportMenu = false
-                            when (choice) {
-                                is SaveChoice.File -> exportWithNotice(choice.format, choice.size, choice.space)
-                                SaveChoice.Highest -> runExportWithNotice { vm.exportExtreme() }
-                            }
-                            // The ceremony over the screen; the export itself is already queued.
-                            val print = ui.image
-                            val from = photoBounds
-                            if (print != null && from != null && saveBounds != null && !reduceMotion && !print.isRecycled) {
-                                // Snapshot an immutable copy so subsequent edits into the 3-slot pool
-                                // never overwrite the developing print mid-animation.
-                                val snapshot = runCatching {
-                                    print.copy(android.graphics.Bitmap.Config.ARGB_8888, false)?.asImageBitmap()
-                                }.getOrNull() ?: print.asImageBitmap()
-                                saveShot = SaveShot(snapshot, fitted(from, print.width, print.height), saveBounds!!, from)
+                            vm.commitPreviewOverrideIfPresent()
+                            nav.workbench = false
+                            runExportWithNotice {
+                                when (choice) {
+                                    is SaveChoice.File -> vm.export(choice.format, choice.size, choice.space)
+                                    SaveChoice.Highest -> vm.exportExtreme()
+                                }
+                                triggerSaveDevelopAnimation()
                             }
                         }
                     }
     }
-
-    val nav = remember { EditorNav() }
-    var showChanges by remember { mutableStateOf(false) }
-    var showDirector by remember { mutableStateOf(false) }
     // The light table's view model is the activity's, so its 复制调整 is visible here too.
     val table: LightTableViewModel = androidx.lifecycle.viewmodel.compose.viewModel()
     val tableState by table.state.collectAsState()
@@ -263,6 +366,27 @@ fun EditorScreen(vm: EditorViewModel, preview: suspend (Edit) -> android.graphic
                 windowInsets = WindowInsets.systemBarsIgnoringVisibility.only(
                     androidx.compose.foundation.layout.WindowInsetsSides.Horizontal +
                         androidx.compose.foundation.layout.WindowInsetsSides.Top),
+                navigationIcon = {
+                    if (ui.hasImage) {
+                        IconButton(
+                            onClick = onLightTable,
+                            modifier = Modifier.semantics { contentDescription = tr("观片台") },
+                        ) {
+                            androidx.compose.foundation.Canvas(Modifier.size(20.dp)) {
+                                val u = size.width / 20f
+                                val c = Palette.OnSurface
+                                val gap = 2.5f * u
+                                val cell = (size.width - gap) / 2f
+                                val r = androidx.compose.ui.geometry.CornerRadius(2.2f * u)
+                                val st = androidx.compose.ui.graphics.drawscope.Stroke(1.5f * u)
+                                drawRoundRect(c, Offset(0f, 0f), androidx.compose.ui.geometry.Size(cell, cell), r, style = st)
+                                drawRoundRect(c, Offset(cell + gap, 0f), androidx.compose.ui.geometry.Size(cell, cell), r, style = st)
+                                drawRoundRect(c, Offset(0f, cell + gap), androidx.compose.ui.geometry.Size(cell, cell), r, style = st)
+                                drawRoundRect(c, Offset(cell + gap, cell + gap), androidx.compose.ui.geometry.Size(cell, cell), r, style = st)
+                            }
+                        }
+                    }
+                },
                 title = {
                     Column {
                         Text(ui.source?.name ?: "Spektralab-X", style = MaterialTheme.typography.titleMedium,
@@ -278,50 +402,48 @@ fun EditorScreen(vm: EditorViewModel, preview: suspend (Edit) -> android.graphic
                     }
                 },
                 actions = {
-                    if (!ui.hasImage) UpdateEntry(onPhoto = false)
-                    Box {
-                        IconButton(onClick = { openMenu = true }, enabled = ui.ready && !ui.exporting) {
-                            Icon(Icons.Default.Add, contentDescription = tr("打开"))
-                        }
-                        DropdownMenu(expanded = openMenu, onDismissRequest = { openMenu = false }) {
-                            DropdownMenuItem(text = { Text(tr("从相册选择")) }, onClick = {
-                                openMenu = false
-                                pickMedia.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                            })
-                            DropdownMenuItem(text = { Text(tr("从文件选择")) }, onClick = {
-                                openMenu = false
-                                pickFile.launch(arrayOf("*/*"))
-                            })
+                    if (!ui.hasImage) {
+                        UpdateEntry(onPhoto = false)
+                        Box {
+                            IconButton(onClick = { openMenu = true }, enabled = ui.ready && !ui.exporting) {
+                                Icon(Icons.Default.Add, contentDescription = tr("打开"))
+                            }
+                            DropdownMenu(expanded = openMenu, onDismissRequest = { openMenu = false }) {
+                                DropdownMenuItem(text = { Text(tr("从相册选择")) }, onClick = {
+                                    openMenu = false
+                                    pickMedia.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                                })
+                                DropdownMenuItem(text = { Text(tr("半格双拼（选 2 张）")) }, onClick = {
+                                    openMenu = false
+                                    pickHalfPair.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                                })
+                                DropdownMenuItem(text = { Text(tr("从文件选择")) }, onClick = {
+                                    openMenu = false
+                                    pickFile.launch(arrayOf("*/*"))
+                                })
+                                DropdownMenuItem(text = { Text(tr("拿样片试冲")) }, onClick = {
+                                    openMenu = false
+                                    vm.openSamplePhoto()
+                                })
+                            }
                         }
                     }
                     val active = jobs.count { it.active }
-                    // Undo / redo as icons; tasks and settings behind ⋯ (docs/UI.md 2.2).
-                    // A running export stays visible: its count rides on the ⋯ button.
                     val canUndo = ui.canUndo && !ui.exporting
                     val canRedo = ui.canRedo && !ui.exporting
-                    // No photo: reset, undo and redo have nothing to act on, so the bar carries only 打开 and ⋯.
                     if (ui.hasImage) {
-                    IconButton(onClick = {
-                        vm.resetAll()
-                        Feedback.play(exportView, Cue.Zero)
-                        snackScope.launch {
-                            if (snackbar.showSnackbar(tr("已恢复原图"), actionLabel = tr("撤销"), duration = androidx.compose.material3.SnackbarDuration.Short) ==
-                                androidx.compose.material3.SnackbarResult.ActionPerformed) vm.undo()
+                        IconButton(onClick = vm::undo, enabled = canUndo, modifier = Modifier.size(40.dp)) {
+                            HistoryIcon(redo = false, tint = if (canUndo) Palette.OnSurface else Palette.OnSurfaceSoft.copy(alpha = 0.38f))
                         }
-                    }, enabled = ui.hasImage && !ui.exporting) {
-                        Icon(Icons.Default.Refresh, contentDescription = tr("重置全部"),
-                            tint = if (ui.hasImage && !ui.exporting) Palette.OnSurface else Palette.OnSurfaceSoft.copy(alpha = 0.38f))
-                    }
-                    IconButton(onClick = vm::undo, enabled = canUndo) {
-                        HistoryIcon(redo = false, tint = if (canUndo) Palette.OnSurface else Palette.OnSurfaceSoft.copy(alpha = 0.38f))
-                    }
-                    IconButton(onClick = vm::redo, enabled = canRedo) {
-                        HistoryIcon(redo = true, tint = if (canRedo) Palette.OnSurface else Palette.OnSurfaceSoft.copy(alpha = 0.38f))
-                    }
+                        IconButton(onClick = vm::redo, enabled = canRedo, modifier = Modifier.size(40.dp)) {
+                            HistoryIcon(redo = true, tint = if (canRedo) Palette.OnSurface else Palette.OnSurfaceSoft.copy(alpha = 0.38f))
+                        }
+                        Spacer(Modifier.width(2.dp))
+                        saveButton()
                     }
                     Box {
                         var moreMenu by remember { mutableStateOf(false) }
-                        IconButton(onClick = { moreMenu = true }) {
+                        IconButton(onClick = { moreMenu = true }, modifier = Modifier.size(42.dp)) {
                             androidx.compose.material3.BadgedBox(badge = {
                                 if (active > 0) androidx.compose.material3.Badge(containerColor = Palette.Accent,
                                     contentColor = Palette.OnAccent) { Text("$active") }
@@ -330,20 +452,73 @@ fun EditorScreen(vm: EditorViewModel, preview: suspend (Edit) -> android.graphic
                             }
                         }
                         DropdownMenu(expanded = moreMenu, onDismissRequest = { moreMenu = false }) {
-                            DropdownMenuItem(text = { Text(tr("观片台")) }, onClick = { moreMenu = false; onLightTable() })
-                            if (assistantBuildAllowed) DropdownMenuItem(
-                                text = { Text(tr("AI 光谱暗房导演")) },
-                                enabled = ui.hasImage && !ui.exporting,
-                                onClick = { moreMenu = false; showDirector = true },
+                            if (ui.hasImage) {
+                                DropdownMenuItem(
+                                    text = { Text(tr("打开新照片")) },
+                                    enabled = ui.ready && !ui.exporting,
+                                    onClick = {
+                                        moreMenu = false
+                                        pickMedia.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(tr("从文件选择")) },
+                                    enabled = ui.ready && !ui.exporting,
+                                    onClick = {
+                                        moreMenu = false
+                                        pickFile.launch(arrayOf("*/*"))
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(tr("半格双拼（选 2 张）")) },
+                                    enabled = ui.ready && !ui.exporting,
+                                    onClick = {
+                                        moreMenu = false
+                                        pickHalfPair.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                                    },
+                                )
+                                androidx.compose.material3.HorizontalDivider(color = Palette.OutlineSoft)
+                            }
+                            if (!ui.hasImage) {
+                                DropdownMenuItem(text = { Text(tr("观片台")) }, onClick = { moreMenu = false; onLightTable() })
+                            }
+                            if (assistantBuildAllowed && ui.hasImage) DropdownMenuItem(
+                                text = { Text(tr("暗房助手")) },
+                                enabled = !ui.exporting,
+                                onClick = {
+                                    moreMenu = false
+                                    panelLevel = maxOf(1, panelLevel)
+                                    nav.workbench = true
+                                },
                             )
-                            DropdownMenuItem(text = { Text(tr("修改记录")) }, enabled = ui.hasImage,
-                                onClick = { moreMenu = false; showChanges = true })
-                            // 粘贴调整 (ui2_snapseed.md 5): what 观片台's 复制调整 took, by group.
-                            DropdownMenuItem(
-                                text = { Text(tableState.copied?.let { tr("粘贴调整（来自「{0}」）", it.fromName) } ?: tr("粘贴调整（先在观片台复制）")) },
-                                enabled = ui.hasImage && !ui.exporting && tableState.copied != null,
-                                onClick = { moreMenu = false; showPaste = true },
-                            )
+                            if (ui.hasImage) {
+                                DropdownMenuItem(
+                                    text = { Text(tr("分享胶片配方卡")) },
+                                    enabled = !ui.exporting,
+                                    onClick = { moreMenu = false; launchRecipeCardShare() },
+                                )
+                                DropdownMenuItem(text = { Text(tr("修改记录")) },
+                                    onClick = { moreMenu = false; showChanges = true })
+                                DropdownMenuItem(
+                                    text = { Text(tableState.copied?.let { tr("粘贴调整（来自「{0}」）", it.fromName) } ?: tr("粘贴调整（先在观片台复制）")) },
+                                    enabled = !ui.exporting && tableState.copied != null,
+                                    onClick = { moreMenu = false; showPaste = true },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(tr("重置全部"), color = Palette.Warning) },
+                                    enabled = !ui.exporting,
+                                    onClick = {
+                                        moreMenu = false
+                                        vm.resetAll()
+                                        Feedback.play(exportView, Cue.Zero)
+                                        snackScope.launch {
+                                            if (snackbar.showSnackbar(tr("已恢复原图"), actionLabel = tr("撤销"), duration = androidx.compose.material3.SnackbarDuration.Short) ==
+                                                androidx.compose.material3.SnackbarResult.ActionPerformed) vm.undo()
+                                        }
+                                    },
+                                )
+                                androidx.compose.material3.HorizontalDivider(color = Palette.OutlineSoft)
+                            }
                             DropdownMenuItem(
                                 text = { Text(if (active > 0) tr("正在处理（{0}）", active) else tr("正在处理")) },
                                 onClick = { moreMenu = false; vm.showQueue(true) },
@@ -367,17 +542,24 @@ fun EditorScreen(vm: EditorViewModel, preview: suspend (Edit) -> android.graphic
         BoxWithConstraints(Modifier.fillMaxSize().padding(padding)) {
             val boxHeight = maxHeight
             val landscape = maxWidth > boxHeight
+            val launchDirectPhoto = { pickMedia.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
+            val launchDirectPair = { pickHalfPair.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
+            val landscapeAssistant = LocalAssistant.current
             if (landscape) {
                 Row(Modifier.fillMaxSize()) {
-                    Preview(ui, Modifier.weight(1f).fillMaxHeight().onGloballyPositioned { photoBounds = it.boundsInWindow() }, onDetail = { vm.loadDetail() }, onOpen = { openMenu = true },
-                        onLightTable = onLightTable, chrome = barsShown, onToggleChrome = toggleChrome, sliderDragging = { dragging },
+                    Preview(ui, Modifier.weight(1f).fillMaxHeight().onGloballyPositioned { photoBounds = it.boundsInWindow() }, onDetail = { vm.loadDetail() }, onOpen = launchDirectPhoto,
+                        onLightTable = onLightTable, onSample = vm::openSamplePhoto, onHalfPair = launchDirectPair,
+                        chrome = barsShown, onToggleChrome = toggleChrome, sliderDragging = { dragging },
                         cropMode = nav.tab == 4, onCropEdit = vm::update, onCropInteracting = vm::setInteracting)
-                    if (ui.hasImage) Controls(ui, vm, saveButton, true, {}, Modifier.width(360.dp).fillMaxHeight().chrome(showChrome), preview, onOpenDirector = { showDirector = true })
+                    if (ui.hasImage) Controls(ui, vm, saveButton, true, {}, Modifier.width(360.dp).fillMaxHeight().chrome(showChrome), preview,
+                        onOpenSettings = { landscapeAssistant?.openSettings() ?: run { showSettings = true } },
+                        onPickSecondHalf = { pickSecondHalf.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) })
                 }
             } else {
                 Column(Modifier.fillMaxSize()) {
-                    Preview(ui, Modifier.weight(1f).fillMaxWidth().onGloballyPositioned { photoBounds = it.boundsInWindow() }, onDetail = { vm.loadDetail() }, onOpen = { openMenu = true },
-                        onLightTable = onLightTable, chrome = barsShown, onToggleChrome = toggleChrome, sliderDragging = { dragging },
+                    Preview(ui, Modifier.weight(1f).fillMaxWidth().onGloballyPositioned { photoBounds = it.boundsInWindow() }, onDetail = { vm.loadDetail() }, onOpen = launchDirectPhoto,
+                        onLightTable = onLightTable, onSample = vm::openSamplePhoto, onHalfPair = launchDirectPair,
+                        chrome = barsShown, onToggleChrome = toggleChrome, sliderDragging = { dragging },
                         cropMode = nav.tab == 4, onCropEdit = vm::update, onCropInteracting = vm::setInteracting)
                     // shots_review_1 P1: the empty page is the whole screen.
                     if (!ui.hasImage) return@Column
@@ -469,8 +651,11 @@ fun EditorScreen(vm: EditorViewModel, preview: suspend (Edit) -> android.graphic
                         ) {
                             Box(Modifier.width(36.dp).height(4.dp).background(Palette.Outline, RoundedCornerShape(2.dp)))
                         }
+                        val assistantPort = LocalAssistant.current
                         Controls(ui, vm, saveButton, panelOpen, { panelLevel = if (it) maxOf(1, panelLevel) else 0 },
-                            Modifier.fillMaxWidth().weight(1f), preview, onOpenDirector = { showDirector = true })
+                            Modifier.fillMaxWidth().weight(1f), preview,
+                            onOpenSettings = { assistantPort?.openSettings() ?: run { showSettings = true } },
+                            onPickSecondHalf = { pickSecondHalf.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) })
                     }
                 }
             }
@@ -519,16 +704,6 @@ fun EditorScreen(vm: EditorViewModel, preview: suspend (Edit) -> android.graphic
     }
 
     if (showSettings) SettingsScreen(ui, vm) { showSettings = false }
-    if (showDirector && ui.hasImage) {
-        val assistantPort = LocalAssistant.current
-        SpektraDirectorSheet(
-            ui = ui,
-            vm = vm,
-            preview = preview,
-            onOpenSettings = { assistantPort?.openSettings() ?: run { showSettings = true } },
-            onDismiss = { showDirector = false },
-        )
-    }
     val copied = tableState.copied
     val pasteSrc = ui.source
     if (showPaste && copied != null && pasteSrc != null) PasteSheet(
@@ -549,6 +724,8 @@ fun EditorScreen(vm: EditorViewModel, preview: suspend (Edit) -> android.graphic
         },
     )
     if (showChanges) ChangesSheet(ui, vm, onGo = { c ->
+        nav.workbench = false
+        nav.assistant = false
         nav.tab = c.tab
         if (c.step >= 0) nav.step = c.step
         if (c.seg >= 0) nav.adjustSeg = c.seg
@@ -583,7 +760,8 @@ fun EditorScreen(vm: EditorViewModel, preview: suspend (Edit) -> android.graphic
 @Composable
 private fun Preview(
     ui: UiState, modifier: Modifier, onDetail: () -> Unit = {}, onOpen: () -> Unit = {},
-    onLightTable: () -> Unit = {}, chrome: Boolean = true, onToggleChrome: () -> Unit = {},
+    onLightTable: () -> Unit = {}, onSample: (() -> Unit)? = null, onHalfPair: (() -> Unit)? = null,
+    chrome: Boolean = true, onToggleChrome: () -> Unit = {},
     /** True while a dial is under the finger or still turning: its renders swap in, never cross. */
     sliderDragging: () -> Boolean = { false },
     cropMode: Boolean = false,
@@ -594,44 +772,63 @@ private fun Preview(
     var scale by remember(ui.source) { mutableFloatStateOf(1f) }
     var offset by remember(ui.source) { mutableStateOf(Offset.Zero) }
     var holding by remember { mutableStateOf(false) }
+    var splitCompare by remember(ui.source) { mutableStateOf(false) }
+    var splitPos by remember(ui.source) { mutableFloatStateOf(0.5f) }
     val view = androidx.compose.ui.platform.LocalView.current
+    LaunchedEffect(cropMode) {
+        if (cropMode) {
+            scale = 1f
+            offset = Offset.Zero
+            splitCompare = false
+        }
+    }
+    androidx.activity.compose.BackHandler(enabled = scale > 1.01f || offset != Offset.Zero || splitCompare) {
+        if (splitCompare) splitCompare = false
+        else { scale = 1f; offset = Offset.Zero }
+    }
     // The surround the user chose in 设置 (18 % 灰 / 黑 / 白), never a hue (UI2.md 1.1).
     val surround = rememberSurround()
     Box(modifier.background(surround), contentAlignment = Alignment.Center) {
         // Held down: the frame as it went into the engine, before any film.
-        val image = if (holding && ui.before != null) ui.before else ui.image
-        val version = if (holding && ui.before != null) -1L else ui.imageVersion
+        val image = if (holding && !splitCompare && ui.before != null) ui.before else ui.image
+        val version = if (holding && !splitCompare && ui.before != null) -1L else ui.imageVersion
         if (image != null) {
             val bitmap = remember(image, version) { image.asImageBitmap() }
             val gestures = Modifier
                     .fillMaxSize()
-                    .pointerInput(Unit) {
-                        detectTapGestures(
-                            onTap = { toggle() },
-                            onDoubleTap = { scale = 1f; offset = Offset.Zero },
-                            onLongPress = {
-                                holding = true
-                                Feedback.play(view, Cue.LongPress)
-                            },
-                            onPress = {
-                                tryAwaitRelease()
-                                holding = false
-                            },
-                        )
-                    }
-                    .pointerInput(Unit) {
-                        detectTransformGestures { centroid, pan, zoom, _ ->
-                            // Keep the point under the fingers fixed, and the image on screen.
-                            val next = (scale * zoom).coerceIn(1f, 8f)
-                            val q = centroid - Offset(size.width / 2f, size.height / 2f)
-                            var o = q + pan - (q - offset) * (next / scale)
-                            val maxX = size.width * (next - 1f) / 2f
-                            val maxY = size.height * (next - 1f) / 2f
-                            o = Offset(o.x.coerceIn(-maxX, maxX), o.y.coerceIn(-maxY, maxY))
-                            scale = next
-                            offset = if (next == 1f) Offset.Zero else o
-                        }
-                    }
+                    .then(
+                        if (!cropMode) Modifier
+                            .pointerInput(splitCompare) {
+                                detectTapGestures(
+                                    onTap = { toggle() },
+                                    onDoubleTap = { scale = 1f; offset = Offset.Zero },
+                                    onLongPress = {
+                                        if (!splitCompare) {
+                                            holding = true
+                                            Feedback.play(view, Cue.LongPress)
+                                        }
+                                    },
+                                    onPress = {
+                                        tryAwaitRelease()
+                                        holding = false
+                                    },
+                                )
+                            }
+                            .pointerInput(Unit) {
+                                detectTransformGestures { centroid, pan, zoom, _ ->
+                                    // Keep the point under the fingers fixed, and the image on screen.
+                                    val next = (scale * zoom).coerceIn(1f, 8f)
+                                    val q = centroid - Offset(size.width / 2f, size.height / 2f)
+                                    var o = q + pan - (q - offset) * (next / scale)
+                                    val maxX = size.width * (next - 1f) / 2f
+                                    val maxY = size.height * (next - 1f) / 2f
+                                    o = Offset(o.x.coerceIn(-maxX, maxX), o.y.coerceIn(-maxY, maxY))
+                                    scale = next
+                                    offset = if (next == 1f) Offset.Zero else o
+                                }
+                            }
+                        else Modifier
+                    )
                     // Lambda form: read in the draw phase, so a pinch frame does not recompose.
                     .graphicsLayer {
                         scaleX = scale; scaleY = scale
@@ -711,6 +908,23 @@ private fun Preview(
                 } else {
                     FramedImage(bitmap, frame, caption, showFrameDecoration, Modifier.fillMaxSize(), imageVersion = version)
                 }
+                if (splitCompare && ui.before != null && !cropMode) {
+                    val beforeBmp = remember(ui.before) { ui.before.asImageBitmap() }
+                    FramedImage(
+                        beforeBmp, frame, caption, false,
+                        Modifier.fillMaxSize().drawWithContent {
+                            clipRect(left = 0f, top = 0f, right = size.width * splitPos, bottom = size.height) {
+                                this@drawWithContent.drawContent()
+                            }
+                        },
+                        imageVersion = -1L,
+                    )
+                    SplitCompareHandle(
+                        fraction = splitPos,
+                        onDrag = { splitPos = it },
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
                 if (!holding && cropMode) {
                     CropGuideOverlay(
                         ui = ui,
@@ -719,11 +933,11 @@ private fun Preview(
                         onInteracting = onCropInteracting,
                     )
                 }
-                if (!holding && !cropMode) MaskOverlay(ui, Modifier.fillMaxSize())   // edit-effects: mask handles and brush (MaskPanel.kt)
+                if (!holding && !cropMode && !splitCompare) MaskOverlay(ui, Modifier.fillMaxSize())   // edit-effects: mask handles and brush (MaskPanel.kt)
             }
         } else if (ui.ready && !ui.hasImage) {
             Aura(Modifier.matchParentSize(), strength = 0.8f)
-            EmptyState(onPick = onOpen, onLightTable = onLightTable)
+            EmptyState(onPick = onOpen, onLightTable = onLightTable, onSample = onSample, onHalfPair = onHalfPair)
         }
         // Shown only after 400 ms, so quick drag renders never flicker a bar.
         val showProgress by androidx.compose.runtime.produceState(false, ui.rendering) {
@@ -747,6 +961,9 @@ private fun Preview(
                     OverlayChip(if (showHistogram) tr("隐藏直方图") else tr("直方图"), on = showHistogram) { showHistogram = !showHistogram }
                     OverlayChip(if (ui.loadingDetail) tr("渲染中…") else "1:1",
                         enabled = !ui.loadingDetail && ui.imageTier.isNotEmpty(), onClick = onDetail)
+                    if (ui.before != null && !cropMode) {
+                        OverlayChip(tr("对比"), on = splitCompare) { splitCompare = !splitCompare }
+                    }
                     // ui2_icecream.md 6.9: zoomed in, a visible way back besides the double tap.
                     if (scale != 1f || offset != Offset.Zero) OverlayChip(tr("适应")) { scale = 1f; offset = Offset.Zero }
                     UpdateEntry(onPhoto = true)
@@ -907,7 +1124,8 @@ private fun Controls(
     ui: UiState, vm: EditorViewModel, save: @Composable () -> Unit,
     open: Boolean, onOpen: (Boolean) -> Unit, modifier: Modifier,
     preview: suspend (Edit) -> android.graphics.Bitmap?,
-    onOpenDirector: () -> Unit = {},
+    onOpenSettings: () -> Unit = {},
+    onPickSecondHalf: () -> Unit = {},
 ) {
     // Held by the screen (ChangesSheet.kt), so 修改记录 can open an entry at its step.
     val nav = LocalEditorNav.current
@@ -915,13 +1133,14 @@ private fun Controls(
     var step by nav::step
     val e = ui.edit
     val enabled = ui.hasImage && !ui.exporting
+    val workbenchPage = if (nav.workbench) -1 else tab
     Surface(modifier, tonalElevation = 2.dp) {
         Column {
             // Pages slide in the direction of travel and fade; the panel height is
             // fixed, so the photo above never moves.
             Box(Modifier.weight(1f).clipToBounds()) {
             androidx.compose.animation.AnimatedContent(
-                targetState = tab,
+                targetState = workbenchPage,
                 transitionSpec = { directionalSwap(targetState > initialState) },
                 label = "tab",
             ) { page ->
@@ -933,16 +1152,30 @@ private fun Controls(
                 verticalArrangement = Arrangement.spacedBy(RowGap),
             ) {
                     when (page) {
+                        -1 -> {
+                            DarkroomWorkbenchPanel(
+                                ui = ui,
+                                vm = vm,
+                                enabled = enabled,
+                                preview = preview,
+                                onOpenSettings = onOpenSettings,
+                                onClose = { nav.workbench = false },
+                            )
+                        }
                         0 -> {
                             PanelHeader(
                                 title = tr("风格"),
                                 summary = if (e.noFilm) tr("原图") else ui.catalog.film(e.film)?.label.orEmpty(),
                                 action = if (assistantBuildAllowed) ({
-                                    QuietButton(tr("AI 光谱导演"), enabled) { onOpenDirector() }
+                                    QuietButton(tr("暗房助手"), enabled) {
+                                        onOpen(true)
+                                        nav.workbench = true
+                                    }
                                 }) else null,
                             )
                         StyleStrip(ui, enabled, onEdit = vm::update, onNone = vm::clearStyle, preview = preview) { vm.applyStyle(it) }
-                        PresetRow(ui, vm, enabled)
+                        LaunchedEffect(Unit) { vm.loadPresets() }
+                        if (ui.presets.isNotEmpty()) PresetRow(ui, vm, enabled)
                         }
                         1 -> {
                             // A dot on each step that differs from what a new photo opens on (Edit.NONE, 无):
@@ -969,33 +1202,6 @@ private fun Controls(
                                 ).joinToString(" · "),
                             )
                             DevelopSteps(step, stepEdited, enabled) { step = it }
-                            SwitchRow(tr("底片翻拍反转"), e.negativeScan, enabled) { on ->
-                                vm.update(e.copy(negativeScan = on))
-                            }
-                            if (e.negativeScan) {
-                                Segmented(
-                                    options = listOf(tr("彩色负片去橙罩"), tr("黑白底片反转")),
-                                    selected = if (e.negativeScanMode == NegativeScanMode.COLOR_C41) 0 else 1,
-                                    enabled = enabled,
-                                ) { idx ->
-                                    vm.update(e.copy(negativeScanMode = if (idx == 0) NegativeScanMode.COLOR_C41 else NegativeScanMode.BW))
-                                }
-                                GroupLabel(tr("反转反差"))
-                                val negContrasts = listOf(
-                                    tr("柔和") to 0.85,
-                                    tr("标准") to 1.00,
-                                    tr("通透") to 1.15,
-                                    tr("高反差") to 1.35,
-                                )
-                                Segmented(
-                                    options = negContrasts.map { it.first },
-                                    selected = negContrasts.indexOfFirst { kotlin.math.abs(e.negativeScanContrast - it.second) < 0.05 }.coerceAtLeast(1),
-                                    enabled = enabled,
-                                ) { idx ->
-                                    vm.update(e.copy(negativeScanContrast = negContrasts[idx].second))
-                                }
-                                Hint(tr("自动采样片基最低密度去除 C-41 橙色色罩，长按画布可对比原始底片。"))
-                            }
                             if (e.noFilm && ui.source?.kind == "raw") {
                                 GroupLabel(tr("RAW 显影"))
                                 Segmented(options = listOf(tr("线性显示"), tr("标准显色（实验）")),
@@ -1019,6 +1225,38 @@ private fun Controls(
                             when (step) {
                                 0 -> {
                                 FilmStrip(ui, enabled, onNone = vm::pickNoFilm, preview = preview) { vm.pickFilm(it) }
+                                SwitchRow(tr("底片翻拍反转"), e.negativeScan, enabled) { on ->
+                                    if (on && !e.noFilm) {
+                                        vm.update(e.copy(negativeScan = true, noFilm = true))
+                                        vm.showMessage(tr("已切换为中性底片反转，如需叠加相纸可再选胶卷"))
+                                    } else {
+                                        vm.update(e.copy(negativeScan = on))
+                                    }
+                                }
+                                if (e.negativeScan) {
+                                    Segmented(
+                                        options = listOf(tr("彩色负片去橙罩"), tr("黑白底片反转")),
+                                        selected = if (e.negativeScanMode == NegativeScanMode.COLOR_C41) 0 else 1,
+                                        enabled = enabled,
+                                    ) { idx ->
+                                        vm.update(e.copy(negativeScanMode = if (idx == 0) NegativeScanMode.COLOR_C41 else NegativeScanMode.BW))
+                                    }
+                                    GroupLabel(tr("反转反差"))
+                                    val negContrasts = listOf(
+                                        tr("柔和") to 0.85,
+                                        tr("标准") to 1.00,
+                                        tr("通透") to 1.15,
+                                        tr("高反差") to 1.35,
+                                    )
+                                    Segmented(
+                                        options = negContrasts.map { it.first },
+                                        selected = negContrasts.indexOfFirst { kotlin.math.abs(e.negativeScanContrast - it.second) < 0.05 }.coerceAtLeast(1),
+                                        enabled = enabled,
+                                    ) { idx ->
+                                        vm.update(e.copy(negativeScanContrast = negContrasts[idx].second))
+                                    }
+                                    Hint(tr("自动采样片基最低密度去除 C-41 橙色色罩，长按画布可对比原始底片。"))
+                                }
                                 GroupLabel(tr("画幅"))
                                 // One set, one track (UI2.md 7.2 point 8); a size not in the list selects nothing.
                                 Segmented(
@@ -1144,10 +1382,56 @@ private fun Controls(
                                 ).joinToString(" · "),
                             )
                         BorderPicker(e.borderId, enabled && src != null, noFilm = e.noFilm, photo = borderPhoto(ui)) { p ->
-                            if (src != null) vm.update(Edit.withBorder(e, p, src.width, src.height).withCropMasksFrom(e, src.width, src.height))
+                            if (src != null) {
+                                if (p.id == "edge_half_pair" && !e.edgePair) {
+                                    onPickSecondHalf()
+                                } else {
+                                    val baseEdit = if (e.noFilm && (p.edge != null || p.date != null)) {
+                                        vm.showMessage(tr("已自动装入胶卷以冲印片边，可在「胶片」随时更换"))
+                                        vm.ensureFilmReady(e)
+                                    } else e
+                                    vm.update(Edit.withBorder(baseEdit, p, src.width, src.height).withCropMasksFrom(e, src.width, src.height))
+                                }
+                            }
                         }
                         Borders.byId(e.borderId)?.let { p ->
                             Hint(p.hint)
+                        }
+                        if (e.edgePair || ui.hasDiptychSources) {
+                            GroupLabel(tr("半格双联构图"))
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                if (ui.hasDiptychSources) {
+                                    TonalButton(tr("左右/上下互换"), enabled = enabled, modifier = Modifier.weight(1f)) {
+                                        vm.swapHalfFrameOrder()
+                                    }
+                                    TonalButton(tr("切换横竖排"), enabled = enabled, modifier = Modifier.weight(1f)) {
+                                        vm.cycleHalfFrameOrientation()
+                                    }
+                                }
+                                TonalButton(tr("换第二张"), enabled = enabled, modifier = Modifier.weight(1f)) {
+                                    onPickSecondHalf()
+                                }
+                            }
+                            if (ui.hasDiptychSources) {
+                                QuietButton(tr("退出半格双拼（保留第一张）"), enabled = enabled) {
+                                    vm.exitHalfFrameDiptych()
+                                }
+                            }
+                            if (e.edgePair && e.dateImprint) {
+                                androidx.compose.material3.OutlinedTextField(
+                                    colors = windowFieldColors(),
+                                    value = e.dateTextB,
+                                    onValueChange = { vm.update(e.copy(dateTextB = it.take(18))) },
+                                    singleLine = true,
+                                    enabled = enabled,
+                                    modifier = Modifier.fillMaxWidth().windowField(),
+                                    label = { Text(tr("第二格日期（如 '26 5 16）")) },
+                                )
+                            }
+                        } else if (src != null) {
+                            TonalButton(tr("拼入第二张照片（半格双联）"), enabled = enabled) {
+                                onPickSecondHalf()
+                            }
                         }
                         // Sprocket strips only: any photo, any film, no crop, nothing re-developed.
                         val perf = e.frame.perf
@@ -1272,15 +1556,20 @@ private fun Controls(
                                 )
                             }
                         }
-                        // bughunt_main 1: 胶片「无」 skips the pipeline that draws the edge and the date back.
-                        SwitchRow(tr("胶片边框"), e.filmEdge, enabled && src != null && !e.noFilm,
-                            reason = if (enabled && e.noFilm) tr("没有选胶卷，画不出片边。") else "") { on ->
-                            if (src != null) vm.update(Edit.withFilmEdge(e, src.width, src.height, on).let {
-                                if (!on && Borders.byId(e.borderId)?.edge != null && e.frame.isNone) it.copy(borderId = "none") else it
-                            }.let {
-                                // An instant card crops to its own shape, which the gate would cut (UI.md E.3.1).
-                                if (on && (Borders.byId(e.borderId)?.crop ?: 0.0) > 0.0) it.copy(frame = FrameSpec(), borderId = "none") else it
-                            }.withCropMasksFrom(e, src.width, src.height))
+                        // v0.5: Turning on 胶片边框 or 日期戳 while 胶片「无」 automatically mounts a film stock instead of greying out.
+                        SwitchRow(tr("胶片边框"), e.filmEdge, enabled && src != null) { on ->
+                            if (src != null) {
+                                val baseEdit = if (on && e.noFilm) {
+                                    vm.showMessage(tr("已自动装入胶卷以冲印片边，可在「胶片」随时更换"))
+                                    vm.ensureFilmReady(e)
+                                } else e
+                                vm.update(Edit.withFilmEdge(baseEdit, src.width, src.height, on).let {
+                                    if (!on && Borders.byId(e.borderId)?.edge != null && e.frame.isNone) it.copy(borderId = "none") else it
+                                }.let {
+                                    // An instant card crops to its own shape, which the gate would cut (UI.md E.3.1).
+                                    if (on && (Borders.byId(e.borderId)?.crop ?: 0.0) > 0.0) it.copy(frame = FrameSpec(), borderId = "none") else it
+                                }.withCropMasksFrom(e, src.width, src.height))
+                            }
                         }
                         if (e.filmEdge && src != null) {
                             PillRow {
@@ -1300,14 +1589,17 @@ private fun Controls(
                             Hint(tr("边框打开时画面会裁成片门的比例；裁剪比例按钮暂时不可用。"))
                         }
                         val dateOk = !e.filmEdge || Edit.dateBackFits(e.edgeFormat)
-                        SwitchRow(tr("日期戳"), e.dateImprint, enabled && dateOk && e.dateText.isNotBlank() && !e.noFilm, reason = when {
+                        SwitchRow(tr("日期戳"), e.dateImprint, enabled && dateOk && e.dateText.isNotBlank(), reason = when {
                             !enabled -> ""
-                            e.noFilm -> tr("没有选胶卷，日期印不上。")
                             e.dateText.isBlank() -> tr("这张照片没有拍摄时间，不能加日期戳。")
                             !dateOk -> tr("宽幅画幅没有日期后背。")
                             else -> ""
-                        }) {
-                            vm.update(e.copy(dateImprint = it))
+                        }) { on ->
+                            val baseEdit = if (on && e.noFilm) {
+                                vm.showMessage(tr("已自动装入胶卷以冲印日期戳，可在「胶片」随时更换"))
+                                vm.ensureFilmReady(e)
+                            } else e
+                            vm.update(baseEdit.copy(dateImprint = on))
                         }
                         Hint(when {
                                 e.dateText.isBlank() -> tr("这张照片没有拍摄时间，不能加日期戳。")
@@ -1504,8 +1796,17 @@ private fun Controls(
                 e.borderId != "none" || e.filmEdge || e.frame.perf != null || e.dateImprint,
                 e.cropAspect != 0.0 || e.cropW < 0.999 || e.cropH < 0.999 || e.quarterTurns % 4 != 0 || e.flipH,
             )
-            CategoryBar(selected = tab, enabled = true, trailing = save, edited = entryEdited) { i ->
-                if (i == tab) onOpen(!open) else { tab = i; onOpen(true) }
+            CategoryBar(selected = if (nav.workbench) -1 else tab, enabled = true, trailing = null, edited = entryEdited) { i ->
+                if (nav.workbench) {
+                    nav.workbench = false
+                    tab = i
+                    onOpen(true)
+                } else if (i == tab) {
+                    onOpen(!open)
+                } else {
+                    tab = i
+                    onOpen(true)
+                }
             }
         }
     }
@@ -1820,12 +2121,66 @@ private fun borderPhoto(ui: UiState): androidx.compose.ui.graphics.ImageBitmap? 
 }
 
 @Composable
+private fun SplitCompareHandle(
+    fraction: Float,
+    onDrag: (Float) -> Unit,
+    modifier: Modifier,
+) {
+    val cur by androidx.compose.runtime.rememberUpdatedState(fraction)
+    val update by androidx.compose.runtime.rememberUpdatedState(onDrag)
+    Box(
+        modifier.pointerInput(Unit) {
+            detectHorizontalDragGestures { change, dragAmount ->
+                if (size.width > 0) {
+                    change.consume()
+                    update((cur + dragAmount / size.width.toFloat()).coerceIn(0.05f, 0.95f))
+                }
+            }
+        },
+    ) {
+        androidx.compose.foundation.Canvas(Modifier.fillMaxSize()) {
+            val x = size.width * cur
+            drawLine(Color.Black.copy(alpha = 0.45f), Offset(x, 0f), Offset(x, size.height), strokeWidth = 3.dp.toPx())
+            drawLine(Color.White.copy(alpha = 0.92f), Offset(x, 0f), Offset(x, size.height), strokeWidth = 1.5.dp.toPx())
+            val cy = size.height / 2f
+            val r = 14.dp.toPx()
+            drawCircle(Color.Black.copy(alpha = 0.55f), r + 1.dp.toPx(), Offset(x, cy))
+            drawCircle(Palette.Accent, r, Offset(x, cy))
+            val arrow = 4.dp.toPx()
+            val ink = Palette.OnAccent
+            val st = 1.8.dp.toPx()
+            drawLine(ink, Offset(x - 2.dp.toPx(), cy - arrow), Offset(x - 6.dp.toPx(), cy), st)
+            drawLine(ink, Offset(x - 2.dp.toPx(), cy + arrow), Offset(x - 6.dp.toPx(), cy), st)
+            drawLine(ink, Offset(x + 2.dp.toPx(), cy - arrow), Offset(x + 6.dp.toPx(), cy), st)
+            drawLine(ink, Offset(x + 2.dp.toPx(), cy + arrow), Offset(x + 6.dp.toPx(), cy), st)
+        }
+        Text(
+            tr("原图"),
+            color = Color.White.copy(alpha = 0.85f),
+            style = MaterialTheme.typography.labelSmall,
+            modifier = Modifier.align(Alignment.BottomStart).padding(8.dp)
+                .clip(Corners.s).background(Color.Black.copy(alpha = 0.48f))
+                .padding(horizontal = 8.dp, vertical = 3.dp),
+        )
+        Text(
+            tr("冲印"),
+            color = Color.White.copy(alpha = 0.85f),
+            style = MaterialTheme.typography.labelSmall,
+            modifier = Modifier.align(Alignment.BottomEnd).padding(8.dp)
+                .clip(Corners.s).background(Color.Black.copy(alpha = 0.48f))
+                .padding(horizontal = 8.dp, vertical = 3.dp),
+        )
+    }
+}
+
+@Composable
 private fun CropGuideOverlay(
     ui: UiState,
     modifier: Modifier,
     onEdit: (Edit) -> Unit,
     onInteracting: (Boolean) -> Unit,
 ) {
+    if (ui.edit.filmEdge) return
     val img = ui.image ?: return
     val src = ui.source ?: return
     val editState by androidx.compose.runtime.rememberUpdatedState(ui.edit)

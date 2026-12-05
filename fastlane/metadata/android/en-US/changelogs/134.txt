@@ -1,0 +1,4 @@
+Upgraded Darkroom Assistant: instant offline multi-turn text refinement, context-aware 1-tap local fix chips (face lift, sky burn, colour cast), transparent recipe diff tags, skin-safe reference photo matching, and auto screenshot border trimming.
+Added true physical 135 Half-Frame Diptych printing (1mm septum halation bleed, dual dates, swap/orientation/exit) and slide-film Ultra HDR transparency export.
+Added one-tap Scene Bundles (film + paper + border/date), SPK3 QR film recipe share cards, and built-in sample photo trial.
+Refined editor & light-table ergonomics: full-width bottom category bar, live split-screen before/after wipe compare, undoable quick roll culling that preserves manual ratings, and configurable launch intro pacing.

@@ -32,6 +32,7 @@ private val GROUP_TAGS = mapOf(
     "黑白" to listOf("黑白", "单色", "胶片感"),
     "手机" to listOf("手机直出"),
     "摄影师" to listOf("大师", "胶片感"),
+    "场景套组" to listOf("套组", "一键出片", "边框", "拍立得", "宝丽来"),
 )
 
 private val TAGS: Map<String, List<String>> = mapOf(

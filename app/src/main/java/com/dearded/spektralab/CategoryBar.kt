@@ -54,7 +54,7 @@ private val ICONS = intArrayOf(3, 2, 1, 0, 4)
 
 @Composable
 fun CategoryBar(
-    selected: Int, enabled: Boolean, trailing: @Composable () -> Unit = {},
+    selected: Int, enabled: Boolean, trailing: (@Composable () -> Unit)? = null,
     /** Which entries differ from a fresh edit: a dot on the icon's corner (UI2.md 7.2 point 10). */
     edited: List<Boolean> = emptyList(),
     onSelect: (Int) -> Unit,
@@ -100,8 +100,10 @@ fun CategoryBar(
                 }
             }
         }
-        Spacer(Modifier.width(8.dp))
-        trailing()
+        if (trailing != null) {
+            Spacer(Modifier.width(8.dp))
+            trailing()
+        }
     }
 }
 
