@@ -58,32 +58,43 @@ object NegativeInversion {
         val samplesG = ArrayList<Float>()
         val samplesB = ArrayList<Float>()
 
+        // One jittered point per stride x stride cell (see C++ neg_detail::cell_hash), so a
+        // periodic pattern cannot lock onto a single phase of a fixed grid.
         var y = y0
+        var j = 0
         while (y < y1) {
-            val rowOff = y * width * 3
             var x = x0
+            var i = 0
             while (x < x1) {
-                val r = rgb[rowOff + 3 * x]
-                val g = rgb[rowOff + 3 * x + 1]
-                val b = rgb[rowOff + 3 * x + 2]
-                if (r.isFinite() && g.isFinite() && b.isFinite()) {
-                    if (mode == NegativeScanMode.BW) {
-                        val lum = max(
-                            MIN_TRANSMITTANCE,
-                            PROPHOTO_LUMA_R * max(0f, r) +
-                                PROPHOTO_LUMA_G * max(0f, g) +
-                                PROPHOTO_LUMA_B * max(0f, b),
-                        )
-                        samplesR.add(lum)
-                    } else {
-                        samplesR.add(max(MIN_TRANSMITTANCE, r))
-                        samplesG.add(max(MIN_TRANSMITTANCE, g))
-                        samplesB.add(max(MIN_TRANSMITTANCE, b))
+                val hash = cellHash(i, j)
+                val sx = x + (hash % stride.toUInt()).toInt()
+                val sy = y + ((hash shr 16) % stride.toUInt()).toInt()
+                if (sx < x1 && sy < y1) {
+                    val off = (sy * width + sx) * 3
+                    val r = rgb[off]
+                    val g = rgb[off + 1]
+                    val b = rgb[off + 2]
+                    if (r.isFinite() && g.isFinite() && b.isFinite()) {
+                        if (mode == NegativeScanMode.BW) {
+                            val lum = max(
+                                MIN_TRANSMITTANCE,
+                                PROPHOTO_LUMA_R * max(0f, r) +
+                                    PROPHOTO_LUMA_G * max(0f, g) +
+                                    PROPHOTO_LUMA_B * max(0f, b),
+                            )
+                            samplesR.add(lum)
+                        } else {
+                            samplesR.add(max(MIN_TRANSMITTANCE, r))
+                            samplesG.add(max(MIN_TRANSMITTANCE, g))
+                            samplesB.add(max(MIN_TRANSMITTANCE, b))
+                        }
                     }
                 }
                 x += stride
+                i++
             }
             y += stride
+            j++
         }
         if (samplesR.isEmpty()) return
 
@@ -139,6 +150,16 @@ object NegativeInversion {
                 }
             }
         }
+    }
+
+    private fun cellHash(i: Int, j: Int): UInt {
+        var h = (i.toUInt() * 0x9E3779B1u) xor (j.toUInt() * 0x85EBCA77u)
+        h = h xor (h shr 15)
+        h *= 0x2C1B3C6Du
+        h = h xor (h shr 12)
+        h *= 0x297A2D39u
+        h = h xor (h shr 15)
+        return h
     }
 
     private fun percentileSorted(sorted: FloatArray, q: Double): Float {

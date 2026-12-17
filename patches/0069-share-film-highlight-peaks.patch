@@ -1,0 +1,155 @@
+Allow Android film tiles to share exposure and post-boost maxima.
+Use the same production stages for the full-resolution prepass. Keep
+ordinary sessions on the original reductions and the public ABI unchanged.
+
+diff --git a/engine/src/pipeline/engine.cpp b/engine/src/pipeline/engine.cpp
+index 3474e8f..e31e12a 100644
+--- a/engine/src/pipeline/engine.cpp
++++ b/engine/src/pipeline/engine.cpp
+@@ -1683,6 +1683,29 @@ void spk::view::set_texture_frame(spk_session* session, uint32_t source_edge, ui
+     if (invalidate) session->tiers.clear();
+ }
+ 
++int spk::view::highlight_passes(spk_session* session) {
++    std::lock_guard<std::mutex> guard(session->lock);
++    return session->pipeline->highlight_passes();
++}
++
++bool spk::view::measure_highlight_peak(spk_session* session, const HighlightPeaks& known,
++                                       double& peak, std::string& error) {
++    if (!resume(session, error)) return false;
++    std::lock_guard<std::mutex> guard(session->lock);
++    auto* gpu = session->engine->gpu;
++    gpu->begin_frame();
++    struct EndFrame { gpu::Gpu* gpu; ~EndFrame() { gpu->end_frame(); } } end{gpu};
++    const auto& source = session->source;
++    session->pipeline->set_source_shape(source.w, source.h, source.w, source.h);
++    session->pipeline->set_highlight_peaks(known.exposure, known.boosted);
++    return session->pipeline->measure_highlight_peak(source, peak, error);
++}
++
++void spk::view::set_highlight_peaks(spk_session* session, const HighlightPeaks& peaks) {
++    std::lock_guard<std::mutex> guard(session->lock);
++    session->pipeline->set_highlight_peaks(peaks.exposure, peaks.boosted);
++}
++
+ bool spk::view::read_source_rect(spk_session* session, uint32_t x0, uint32_t y0,
+                                  uint32_t w, uint32_t h, std::vector<float>& out,
+                                  uint32_t& source_w, uint32_t& source_h, std::string& error) {
+diff --git a/engine/src/pipeline/pipeline.hpp b/engine/src/pipeline/pipeline.hpp
+index 832f831..75bbcfb 100644
+--- a/engine/src/pipeline/pipeline.hpp
++++ b/engine/src/pipeline/pipeline.hpp
+@@ -353,6 +353,12 @@ public:
+     // the frame* (see `node_unsharp`). Both are set at every render, so a
+     // rebuilt pipeline cannot miss either.
+     void set_source_long_edge(uint32_t long_edge, uint32_t frame_long_edge);
++    int highlight_passes() const;
++    bool measure_highlight_peak(const Image& in, double& peak, std::string& error);
++    void set_highlight_peaks(std::optional<double> exposure, std::optional<double> boosted) {
++        exposure_peak_ = exposure;
++        boosted_peak_ = boosted;
++    }
+     void set_texture_frame(uint32_t edge, uint32_t width, uint32_t offset, uint32_t variation) {
+         lock_texture_ = true;
+         tile_source_edge_ = edge;
+@@ -675,6 +681,8 @@ private:
+     bool node_upsample(const Image& in, Image& out, std::string& error);
+     bool node_exposure(const Image& in, Image& out, std::string& error);
+     bool node_boost(const Image& in, Image& out, std::string& error);
++    bool headroom_wanted() const;
++    std::optional<double> exposure_peak_, boosted_peak_;
+     bool node_headroom(const Image& in, Image& out, std::string& error);
+     // RFC-032 §27 / RFC-031 (`overscan.cpp`): the film canvas, its imprints,
+     // and the no-film mask at the start of the print side. Not in the graph
+diff --git a/engine/src/pipeline/pipeline.cpp b/engine/src/pipeline/pipeline.cpp
+index 119d2f8..06ebbf2 100644
+--- a/engine/src/pipeline/pipeline.cpp
++++ b/engine/src/pipeline/pipeline.cpp
+@@ -996,8 +996,8 @@ bool Pipeline::node_boost(const Image& in, Image& out, std::string& error) {
+     // `boost_highlights`: an exponential lift above a protected level,
+     // normalised by the frame's own maximum -- so it is image-global, which is
+     // why it cannot be baked into a LUT and why the maximum is reduced here.
+-    double max_raw = 0.0;
+-    if (!device_max(in, max_raw, error)) return false;
++    double max_raw = exposure_peak_.value_or(0.0);
++    if (!exposure_peak_ && !device_max(in, max_raw, error)) return false;
+     if (max_raw == 0.0) {
+         double s[3], t0[3];
+         fill3(s, 0.0);
+@@ -1041,16 +1041,21 @@ bool Pipeline::node_boost(const Image& in, Image& out, std::string& error) {
+ // frame; and before `film_overscan`, because the edge print, fog and date are
+ // exposures the engine knows exactly and must halate at what they are. Only
+ // for a film with no layer: every other film is what it always was.
++bool Pipeline::headroom_wanted() const {
++    const HalationParams& hal = params_.film_render.halation;
++    return hal.active && hal.back_reflection && hal.headroom_ev > 0.0 && hal.halation_amount > 0.0 &&
++           hal.headroom_to_ev > hal.headroom_from_ev;
++}
++
+ bool Pipeline::node_headroom(const Image& in, Image& out, std::string& error) {
+     const HalationParams& hal = params_.film_render.halation;
+-    if (!(hal.active && hal.back_reflection && hal.headroom_ev > 0.0 && hal.halation_amount > 0.0 &&
+-          hal.headroom_to_ev > hal.headroom_from_ev)) {
++    if (!headroom_wanted()) {
+         out = in;
+         return true;
+     }
+     Timer t(this, "filming.expose.headroom");
+-    double clip = 0.0;
+-    if (!device_max(in, clip, error)) return false;
++    double clip = boosted_peak_.value_or(0.0);
++    if (!boosted_peak_ && !device_max(in, clip, error)) return false;
+     if (!(clip > 0.0)) { out = in; return true; }
+     const float p[7] = {float(1.0 / clip), float(kHeadroomClipFromEv),
+                         float(1.0 / (kHeadroomClipToEv - kHeadroomClipFromEv)),
+@@ -2052,6 +2057,21 @@ bool Pipeline::film_scale_and_expose(Chain in, Chain& out, std::string& error) {
+     return true;
+ }
+ 
++int Pipeline::highlight_passes() const {
++    return int(params_.film_render.halation.boost_ev != 0.0) + int(headroom_wanted());
++}
++
++bool Pipeline::measure_highlight_peak(const Image& in, double& peak, std::string& error) {
++    Chain input, exposed;
++    if (!film_prefix(in, FrameShape{in.h, in.w}, input.cur, error) ||
++        !film_scale_and_expose(std::move(input), exposed, error)) return false;
++    if (exposure_peak_) {
++        Image next;
++        SPK_NODE(advance_if_ok(node_boost(exposed.cur, next, error), exposed.cur, next));
++    }
++    return device_max(exposed.cur, peak, error);
++}
++
+ bool Pipeline::film_boost(Chain in, Chain& out, std::string& error) {
+     // **`node_boost` is a stage of its own, and it is not a detail.** It
+     // normalises the highlight lift by `device_max(in)` -- the *frame's* own
+diff --git a/engine/src/pipeline/view.hpp b/engine/src/pipeline/view.hpp
+index d22f96c..0e967be 100644
+--- a/engine/src/pipeline/view.hpp
++++ b/engine/src/pipeline/view.hpp
+@@ -6,6 +6,7 @@
+ #include <array>
+ #include <cstdint>
+ #include <functional>
++#include <optional>
+ #include <string>
+ #include <vector>
+ #include "json.hpp"
+@@ -62,6 +63,15 @@ bool render(spk_session* session, const Request& request, Result& result, std::s
+ // select ordinary full-image geometry, including scaled preview tiers.
+ void set_texture_frame(spk_session* session, uint32_t source_edge, uint32_t output_width,
+                        uint32_t pixel_offset, uint32_t variation, bool invalidate = false);
++// One export, fresh full-tier tile sessions with the frame EV already fixed.
++// A second reduction is needed only when headroom follows an active boost.
++struct HighlightPeaks {
++    std::optional<double> exposure, boosted;
++};
++int highlight_passes(spk_session* session);
++bool measure_highlight_peak(spk_session* session, const HighlightPeaks& known,
++                            double& peak, std::string& error);
++void set_highlight_peaks(spk_session* session, const HighlightPeaks& peaks);
+ // Current decoded source, before the film. No embedded camera JPEG and no
+ // display-space reinterpretation. The source stays resident on the device.
+ bool render_source(spk_session* session, uint32_t long_edge, const std::string& display,

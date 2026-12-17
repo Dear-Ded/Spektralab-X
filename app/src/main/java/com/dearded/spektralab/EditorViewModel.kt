@@ -640,9 +640,9 @@ class EditorViewModel internal constructor(private val app: Application, startEn
                 }
             }
             log("open ${if (raw) "raw" else "photo"} ${info.optInt("sourceWidth")}x${info.optInt("sourceHeight")} -> ${info.optInt("width")}x${info.optInt("height")}")
-            // Say so when the frame was scaled down, so a smaller export is not a surprise.
-            val sw = info.optInt("sourceWidth"); val sh = info.optInt("sourceHeight")
-            val ww = info.optInt("width"); val wh = info.optInt("height")
+            val source = nextUi.source!!
+            val sw = source.sourceWidth; val sh = source.sourceHeight
+            val ww = source.width; val wh = source.height
             if (wb == null && sw > 0 && (ww < sw || wh < sh)) {
                 _ui.update {
                     it.copy(message = tr("原图 {0}×{1}，实际工作尺寸 {2}×{3}；受设置、GPU 和内存上限共同限制。", sw, sh, ww, wh))
@@ -650,7 +650,7 @@ class EditorViewModel internal constructor(private val app: Application, startEn
             }
             renders.trySend(Unit)
             if (frameId != null) host.scope.launch(Dispatchers.IO) {
-                try { FrameStore.of(app).setSize(frameId, ww, wh) }
+                try { FrameStore.of(app).setSourceSize(frameId, source) }
                 catch (e: Exception) {
                     log("frame dimensions save failed: ${e.message}")
                     showMessage(tr("照片尺寸记录保存失败，请检查存储空间"))

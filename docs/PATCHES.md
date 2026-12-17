@@ -82,6 +82,12 @@ All changes to the upstream engine live here as unified diffs, applied in name o
 本轮上游递归边界与核近似的独立复核见
 [`ENGINE_ALGORITHM_RESEARCH.md`](ENGINE_ALGORITHM_RESEARCH.md)；0052 只接入默认关闭的 Vulkan 边界候选。
 
+| 补丁 | 改动文件 | 对输出的影响 |
+| --- | --- | --- |
+| `0067` | `pipeline/view_process.cpp`、`spk_view_geometry.comp` | 保留未调色视图的几何变换，供无胶片路径使用。 |
+| `0068` | `pipeline/` 和 Vulkan 着色器 | 按整张照片的尺寸与坐标计算分块纹理和物理尺度。 |
+| [0069](../patches/0069-share-film-highlight-peaks.patch) | `pipeline/engine.cpp`、`pipeline/view.hpp`、`pipeline/pipeline.hpp`、`pipeline/pipeline.cpp` | 胶片 JPEG 多块导出按需共享曝光后和高光提升后的峰值。修正同样亮的灯因落在不同块而亮度不同的问题。未传峰值的会话继续自行取峰，整图、单块和局部放大保持原路径。详见[高光回归](../tools/native/tiled_highlights.cpp)。 |
+
 ## LibRaw 补丁
 
 LibRaw 固定在 0.22.2（与上游宿主一致）。`app/src/main/cpp/CMakeLists.txt` 在构建目录里复制一份 0.22.2，按文件名顺序打上 [`patches/libraw/`](../patches/libraw/) 的补丁再编译；补丁的哈希写进标记文件，改动补丁会重新复制。不整体升到 0.22.3：它改了 X-Trans 去马赛克，富士 RAF 的输出会和上游不同，所以只回移植需要的修复。

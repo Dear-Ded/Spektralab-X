@@ -26,7 +26,7 @@ class SourceLoader(private val context: Context) {
                 if (c.moveToFirst() && !c.isNull(0)) return c.getString(0)
             }
         }
-        return uri.lastPathSegment?.substringAfterLast('/') ?: "image"
+        return uri.lastPathSegment?.substringAfterLast('/')?.substringAfterLast('\\') ?: "image"
     }
 
     /** External opens use provider metadata; explicit preset imports keep their own reader. */

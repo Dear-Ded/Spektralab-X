@@ -1,0 +1,28 @@
+Preserve signed shadows and over-white highlights through geometry on the
+Android ungraded no-film path. Ordinary graded output retains its 16-bit
+rounding. No changes to film/paper data or to the public engine API.
+
+diff --git a/engine/src/pipeline/view_process.cpp b/engine/src/pipeline/view_process.cpp
+--- a/engine/src/pipeline/view_process.cpp
++++ b/engine/src/pipeline/view_process.cpp
+@@ -115,6 +115,9 @@ bool process(gpu::Gpu* gpu,const Image& print,const Request& req,const Json& tra
+         }
+         if(cancelled())return false;
+         bool geometry=x!=0||y!=0||cw!=1||ch!=1||angle!=0||turns!=0||flips!=0;
++        // Bits 0 and 1 are the flips. Bit 2 keeps signed and HDR values until
++        // the Android no-film path has applied RAW development and Layer 2.
++        if(req.ungraded_float)flips|=4u;
+         if(geometry){float p[]={float(x+cw/2),float(y+ch/2),float(cw),float(ch),float(std::cos(angle)),float(std::sin(angle)),float(print.h)/print.w};
+             if(!resample(gpu,current,w,h,p,turns,flips,error))return false;}
+         if(cancelled())return false;
+diff --git a/engine/src/shaders/vulkan/spk_view_geometry.comp b/engine/src/shaders/vulkan/spk_view_geometry.comp
+--- a/engine/src/shaders/vulkan/spk_view_geometry.comp
++++ b/engine/src/shaders/vulkan/spk_view_geometry.comp
+@@ -19,6 +19,6 @@ void main(){
+  vec2 f=clamp(uv*vec2(m.v[0],m.v[1])-0.5,vec2(0),vec2(m.v[0]-1u,m.v[1]-1u));
+  uvec2 a=uvec2(floor(f)),b=min(a+1u,uvec2(m.v[0]-1u,m.v[1]-1u)); vec2 t=fract(f);
+  vec3 c=mix(mix(sampleAt(a.x,a.y),sampleAt(b.x,a.y),t.x),mix(sampleAt(a.x,b.y),sampleAt(b.x,b.y),t.x),t.y);
+- c=floor(clamp(c,0.0,1.0)*65535.0+0.5)/65535.0;
++ if((m.v[5]&4u)==0u)c=floor(clamp(c,0.0,1.0)*65535.0+0.5)/65535.0;
+  dst.v[3u*i]=c.r;dst.v[3u*i+1u]=c.g;dst.v[3u*i+2u]=c.b;
+ }

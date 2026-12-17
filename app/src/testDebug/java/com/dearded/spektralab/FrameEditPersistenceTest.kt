@@ -23,6 +23,10 @@ import org.robolectric.annotation.Config
 @Config(sdk = [34], application = Application::class)
 class FrameEditPersistenceTest {
     private lateinit var app: Application
+    private val opened = SourceInfo(
+        name = "photo.dng", width = 2048, height = 1536,
+        sourceWidth = 8000, sourceHeight = 6000, kind = "raw", camera = "",
+    )
     private val frames = listOf(
         Frame("one", "file:///synthetic/one/photo.dng", "photo.dng", 100, 1, "image/x-adobe-dng", true),
         Frame("two", "file:///synthetic/two/photo.dng", "photo.dng", 200, 2, "image/x-adobe-dng", true),
@@ -186,10 +190,46 @@ class FrameEditPersistenceTest {
         val blocked = File(index.path + ".part").apply { mkdir() }
         try {
             assertThrows(IOException::class.java) { store.rate(setOf("one"), stars = 5) }
-            assertThrows(IOException::class.java) { store.setSize("one", 4000, 3000) }
+            assertThrows(IOException::class.java) { store.setSourceSize("one", opened) }
             assertEquals(before, store.frames.value)
             assertEquals(bytes, index.readText())
         } finally { blocked.delete() }
+    }
+
+    @Test fun partialIndexKeepsRowsAndSidecarsUntilItCanBeReadCompletely() {
+        val index = File(app.filesDir, "Sidecars/index.json")
+        val good = index.readText()
+        val partial = JSONArray().put(frames[0].toJson()).put("bad row").put(frames[1].toJson()).toString()
+        index.writeText(partial)
+        val store = FrameStore(app).also { it.load() }
+        assertEquals(frames, store.frames.value)
+        val unknown = "content://photos/missing"
+        assertTrue(store.holds(unknown))
+        assertThrows(IOException::class.java) { store.rate(setOf("one"), stars = 5) }
+        assertThrows(IOException::class.java) { store.setSourceSize("one", opened) }
+        assertThrows(IOException::class.java) { store.saveEdit("one", Edit.NONE, 0.0, 0.0) }
+        assertThrows(IOException::class.java) { store.import(listOf(android.net.Uri.parse(frames[0].uri))) }
+        assertThrows(IOException::class.java) { store.remove(setOf("one")) { emptySet() } }
+        assertNull(store.sidecar("one"))
+        assertEquals(partial, index.readText())
+        index.writeText(good)
+        store.rate(setOf("one"), stars = 5)
+        assertFalse(store.holds(unknown))
+        assertTrue(store.holds(frames[0].uri))
+        assertEquals(5, FrameStore(app).also { it.load() }.byId("one")!!.stars)
+    }
+
+    @Test fun reopeningAnOldPreviewSizedEntryRestoresSourceDimensions() {
+        val old = frames.first().copy(width = opened.width, height = opened.height)
+        File(app.filesDir, "Sidecars/index.json").writeText(JSONArray().put(old.toJson()).toString())
+        val store = FrameStore.of(app).also { it.load() }
+        assertEquals(2048, store.byId("one")!!.width)
+        store.setSourceSize("one", opened)
+
+        resetStore()
+        val restored = FrameStore.of(app).also { it.load() }.byId("one")!!
+        assertEquals(opened.sourceWidth, restored.width)
+        assertEquals(opened.sourceHeight, restored.height)
     }
 
     @Test fun failedRemovalKeepsTheFrameAndNeverStartsGrantRelease() {

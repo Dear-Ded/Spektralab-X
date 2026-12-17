@@ -1,0 +1,271 @@
+Carry the physical frame edge and output pixel coordinates through Android
+full-resolution tiled film, grain, microstructure and glare. Preserve the
+first full-frame sample sequence unless a new texture is requested.
+
+diff --git a/engine/src/pipeline/pipeline.hpp b/engine/src/pipeline/pipeline.hpp
+--- a/engine/src/pipeline/pipeline.hpp
++++ b/engine/src/pipeline/pipeline.hpp
+@@ -353,6 +353,13 @@ public:
+     // the frame* (see `node_unsharp`). Both are set at every render, so a
+     // rebuilt pipeline cannot miss either.
+     void set_source_long_edge(uint32_t long_edge, uint32_t frame_long_edge);
++    void set_texture_frame(uint32_t edge, uint32_t width, uint32_t offset, uint32_t variation) {
++        lock_texture_ = true;
++        tile_source_edge_ = edge;
++        tile_frame_width_ = width;
++        tile_pixel_offset_ = offset;
++        texture_variation_ = variation;
++    }
+     // Film Edge/date frame a physically cropped source, like Mac cutSource.
+     void set_source_shape(uint32_t w, uint32_t h, uint32_t full_w, uint32_t full_h);
+     bool full_output_size(uint32_t w, uint32_t h, uint32_t& out_w, uint32_t& out_h,
+@@ -731,7 +738,13 @@ private:
+                          uint32_t stream0, bool per_channel, Image& out, std::string& error);
+     bool device_max(const Image& img, double& out, std::string& error);
+     bool read_back(const Image& img, std::vector<float>& out, std::string& error);
+-    uint32_t fresh_seed();
++    uint32_t fresh_seed(bool printing = false);
++    bool lock_texture_ = false;
++    uint32_t tile_source_edge_ = 0, tile_frame_width_ = 0, tile_pixel_offset_ = 0;
++    uint32_t texture_variation_ = 0;
++    uint32_t tile_row_gap(uint32_t width) const {
++        return tile_frame_width_ > width ? tile_frame_width_ - width : 0;
++    }
+ 
+     // The black/white scanner references, and the two exposure corrections
+     // that fall out of them (`runtime/services/color_reference.py`). All of it
+diff --git a/engine/src/pipeline/pipeline.cpp b/engine/src/pipeline/pipeline.cpp
+--- a/engine/src/pipeline/pipeline.cpp
++++ b/engine/src/pipeline/pipeline.cpp
+@@ -130,10 +130,17 @@ void axis_and_inv(const Vec& axis, size_t k, Vec& inv) {
+ }  // namespace
+ 
+ 
+-uint32_t Pipeline::fresh_seed() {
++uint32_t Pipeline::fresh_seed(bool printing) {
+     // splitmix64, so the stochastic grain sampler gets a fresh realisation per
+     // render without pulling in a platform RNG. The seeded sampler
+     // (`grain_sampler = "exact"`) does not come through here at all.
++    if (lock_texture_) {
++        // Replay the first full-frame draw for a given version. Grain and
++        // print have independent streams even on a cached reprint.
++        rng_state_ = 0x243F6A8885A308D3ull ^ (uint64_t(texture_variation_) << 32);
++        if (printing && params_.film_render.grain.active && params_.settings.grain_sampler != "exact")
++            rng_state_ += 0x9E3779B97F4A7C15ull;
++    }
+     rng_state_ += 0x9E3779B97F4A7C15ull;
+     uint64_t z = rng_state_;
+     z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
+@@ -151,6 +158,10 @@ void Pipeline::set_source_long_edge(uint32_t long_edge, uint32_t frame_long_edge
+ }
+ 
+ void Pipeline::set_source_shape(uint32_t w, uint32_t h, uint32_t full_w, uint32_t full_h) {
++    if (tile_source_edge_) {
++        set_source_long_edge(tile_source_edge_, tile_source_edge_);
++        return;
++    }
+     const auto& g = params_.io.geometry;
+     auto edge = [&](uint32_t width, uint32_t height) {
+         if (overscan_wanted() || params_.film_render.date_imprint.active)
+@@ -591,9 +602,10 @@ bool Pipeline::lognormal_field(uint32_t h, uint32_t w, double mean, double std,
+     const float p[2] = {float(mean), float(std)};
+     gpu::BufferRef p_buf = gpu_->upload(p, sizeof p, error);
+     if (!p_buf) return false;
+-    const uint32_t meta[4] = {uint32_t(out.pixels()), seed, stream0, per_channel ? 1u : 0u};
++    const uint32_t meta[7] = {uint32_t(out.pixels()), seed, stream0, per_channel ? 1u : 0u,
++                              w, tile_pixel_offset_, tile_row_gap(w)};
+     return gpu_->dispatch("spk_lognormal_field",
+-                          {gpu::Arg::buf(p_buf), gpu::Arg::inline_bytes(meta, 4), gpu::Arg::buf(out.buf)},
++                          {gpu::Arg::buf(p_buf), gpu::Arg::inline_bytes(meta, 7), gpu::Arg::buf(out.buf)},
+                           out.pixels(), error);
+ }
+ 
+@@ -665,7 +677,7 @@ bool Pipeline::node_geometry(const Image& in, Image& out, std::string& error) {
+     // to pass the frame's shape in, which is what `film_prefix` already does
+     // for the identical line: whoever takes the class off `geometry` should
+     // take the shape as a parameter at the same time.
+-    source_long_edge_ = std::max(in.h, in.w);
++    source_long_edge_ = tile_source_edge_ ? tile_source_edge_ : std::max(in.h, in.w);
+     const GeometryParams& g = params_.io.geometry;
+     if (g.is_identity()) { out = in; return true; }
+     Timer t(this, "preprocess.geometry");
+@@ -1470,13 +1482,14 @@ bool Pipeline::grain_realise(const Image& in, Image& out, std::string& error) {
+ 
+         if (!dye_clouds) {
+             if (!alloc_like(in, grain, error)) return false;
+-            const uint32_t meta[4] = {uint32_t(k), uint32_t(in.pixels()),
+-                                      params_.film.info.is_positive() ? 1u : 0u, seed};
++            const uint32_t meta[7] = {uint32_t(k), uint32_t(in.pixels()),
++                                      params_.film.info.is_positive() ? 1u : 0u, seed,
++                                      in.w, tile_pixel_offset_, tile_row_gap(in.w)};
+             if (!gpu_->dispatch("spk_grain_layers",
+                                 {gpu::Arg::buf(in.buf), gpu::Arg::buf(baked_.grain_xa),
+                                  gpu::Arg::buf(baked_.grain_inv), gpu::Arg::buf(baked_.grain_ylay),
+                                  gpu::Arg::buf(lp_buf), gpu::Arg::buf(baked_.grain_streams),
+-                                 gpu::Arg::inline_bytes(meta, 4), gpu::Arg::buf(grain.buf)},
++                                 gpu::Arg::inline_bytes(meta, 7), gpu::Arg::buf(grain.buf)},
+                                 in.pixels(), error)) return false;
+         } else {
+             // The dye-cloud blur is per (sub-layer, channel), so each
+@@ -1489,13 +1502,14 @@ bool Pipeline::grain_realise(const Image& in, Image& out, std::string& error) {
+             for (uint32_t sl = 0; sl < 3; ++sl) {
+                 Image layer;
+                 if (!alloc_like(in, layer, error)) return false;
+-                const uint32_t meta[5] = {uint32_t(k), uint32_t(in.pixels()),
+-                                          params_.film.info.is_positive() ? 1u : 0u, seed, sl};
++                const uint32_t meta[8] = {uint32_t(k), uint32_t(in.pixels()),
++                                          params_.film.info.is_positive() ? 1u : 0u, seed, sl,
++                                          in.w, tile_pixel_offset_, tile_row_gap(in.w)};
+                 if (!gpu_->dispatch("spk_grain_layer_one",
+                                     {gpu::Arg::buf(in.buf), gpu::Arg::buf(baked_.grain_xa),
+                                      gpu::Arg::buf(baked_.grain_inv), gpu::Arg::buf(baked_.grain_ylay),
+                                      gpu::Arg::buf(lp_buf), gpu::Arg::buf(baked_.grain_streams),
+-                                     gpu::Arg::inline_bytes(meta, 5), gpu::Arg::buf(layer.buf)},
++                                     gpu::Arg::inline_bytes(meta, 8), gpu::Arg::buf(layer.buf)},
+                                     in.pixels(), error)) return false;
+                 double sigma[3];
+                 for (int ch = 0; ch < 3; ++ch)
+@@ -1527,10 +1541,11 @@ bool Pipeline::grain_realise(const Image& in, Image& out, std::string& error) {
+         gpu::BufferRef streams_buf = gpu_->upload_u32(streams, 3, error);
+         if (!lp_buf || !streams_buf) return false;
+         if (!alloc_like(in, grain, error)) return false;
+-        const uint32_t meta[3] = {uint32_t(in.pixels()), uint32_t(nsub), seed};
++        const uint32_t meta[6] = {uint32_t(in.pixels()), uint32_t(nsub), seed,
++                                  in.w, tile_pixel_offset_, tile_row_gap(in.w)};
+         if (!gpu_->dispatch("spk_grain_simple",
+                             {gpu::Arg::buf(in.buf), gpu::Arg::buf(lp_buf), gpu::Arg::buf(streams_buf),
+-                             gpu::Arg::inline_bytes(meta, 3), gpu::Arg::buf(grain.buf)},
++                             gpu::Arg::inline_bytes(meta, 6), gpu::Arg::buf(grain.buf)},
+                             in.pixels(), error)) return false;
+         double s[3], t0[3];
+         fill3(s, 1.0 / double(nsub));
+@@ -1999,7 +2014,7 @@ bool Pipeline::film_prefix(const Image& in, const FrameShape& frame, Image& cur,
+     // this change.
+     const GrainParams& film_grain = params_.film_render.grain;
+     film_seed_ = (film_grain.active && params_.settings.grain_sampler != "exact")
+-               ? fresh_seed() : 0x5EEDu;
++               ? fresh_seed() : (0x5EEDu ^ texture_variation_);
+     return true;
+ }
+ 
+@@ -2547,7 +2562,7 @@ bool Pipeline::print_prefix(const Image& negative, bool striped, std::string& er
+     // per pass would seam it at every boundary. Same gating condition as the
+     // draw it replaces, so the sequence is unchanged.
+     const GlareParams& glare = params_.print_render.glare;
+-    print_seed_ = (glare.active && glare.percent * glare.amount > 0.0) ? fresh_seed() : 0u;
++    print_seed_ = (glare.active && glare.percent * glare.amount > 0.0) ? fresh_seed(true) : 0u;
+     return true;
+ }
+ 
+diff --git a/engine/src/pipeline/view.hpp b/engine/src/pipeline/view.hpp
+--- a/engine/src/pipeline/view.hpp
++++ b/engine/src/pipeline/view.hpp
+@@ -58,6 +58,10 @@ struct Result {
+     uint32_t preview_width = 0, preview_height = 0;
+ };
+ bool render(spk_session* session, const Request& request, Result& result, std::string& error);
++// Android's full-resolution crops and tiles share a frame. Zero dimensions
++// select ordinary full-image geometry, including scaled preview tiers.
++void set_texture_frame(spk_session* session, uint32_t source_edge, uint32_t output_width,
++                       uint32_t pixel_offset, uint32_t variation, bool invalidate = false);
+ // Current decoded source, before the film. No embedded camera JPEG and no
+ // display-space reinterpretation. The source stays resident on the device.
+ bool render_source(spk_session* session, uint32_t long_edge, const std::string& display,
+diff --git a/engine/src/pipeline/engine.cpp b/engine/src/pipeline/engine.cpp
+--- a/engine/src/pipeline/engine.cpp
++++ b/engine/src/pipeline/engine.cpp
+@@ -1676,6 +1676,13 @@ bool spk::view::sample_source(spk_session* session, double x, double y, SourceSa
+     result = next; return true;
+ }
+ 
++void spk::view::set_texture_frame(spk_session* session, uint32_t source_edge, uint32_t output_width,
++                                  uint32_t pixel_offset, uint32_t variation, bool invalidate) {
++    std::lock_guard<std::mutex> guard(session->lock);
++    session->pipeline->set_texture_frame(source_edge, output_width, pixel_offset, variation);
++    if (invalidate) session->tiers.clear();
++}
++
+ bool spk::view::read_source_rect(spk_session* session, uint32_t x0, uint32_t y0,
+                                  uint32_t w, uint32_t h, std::vector<float>& out,
+                                  uint32_t& source_w, uint32_t& source_h, std::string& error) {
+diff --git a/engine/src/shaders/vulkan/spk_grain_simple.comp b/engine/src/shaders/vulkan/spk_grain_simple.comp
+--- a/engine/src/shaders/vulkan/spk_grain_simple.comp
++++ b/engine/src/shaders/vulkan/spk_grain_simple.comp
+@@ -20,11 +20,12 @@ void main() {
+     uint i = spk_global_index();
+     uint n = meta[0], nsub = meta[1], seed = meta[2];
+     if (i >= n) return;
++    uint sample_id = i + meta[4] + (i / meta[3]) * meta[5];
+     for (uint ch = 0u; ch < 3u; ++ch) {
+         precise float d = cmy[3u * i + ch] + lp[4u * ch];
+         precise float acc = 0.0;
+         for (uint sl = 0u; sl < nsub; ++sl) {
+-            Rng rng = rng_init(i, streams[ch] + sl * 10u, seed);
++            Rng rng = rng_init(sample_id, streams[ch] + sl * 10u, seed);
+             acc += layer_draw(rng, d, lp[4u * ch + 1u], lp[4u * ch + 2u], lp[4u * ch + 3u]);
+         }
+         dst[3u * i + ch] = acc;
+diff --git a/engine/src/shaders/vulkan/spk_grain_layers.comp b/engine/src/shaders/vulkan/spk_grain_layers.comp
+--- a/engine/src/shaders/vulkan/spk_grain_layers.comp
++++ b/engine/src/shaders/vulkan/spk_grain_layers.comp
+@@ -28,6 +28,7 @@ void main() {
+     uint i = spk_global_index();
+     uint K = meta[0], n = meta[1], positive = meta[2], seed = meta[3];
+     if (i >= n) return;
++    uint sample_id = i + meta[5] + (i / meta[4]) * meta[6];
+     for (uint ch = 0u; ch < 3u; ++ch) {
+         precise float v = cmy[3u * i + ch];
+         if (positive != 0u) v = -v;
+@@ -45,7 +46,7 @@ void main() {
+             else if (mode == 1) d = ylay[(K - 1u) * 9u + col];
+             else { float y0 = ylay[low * 9u + col], y1 = ylay[(low + 1u) * 9u + col]; d = y0 + t * (y1 - y0); }
+             d += lp[4u * col];
+-            Rng rng = rng_init(i, streams[col], seed);
++            Rng rng = rng_init(sample_id, streams[col], seed);
+             acc += layer_draw(rng, d, lp[4u * col + 1u], lp[4u * col + 2u], lp[4u * col + 3u]);
+         }
+         dst[3u * i + ch] = acc;
+diff --git a/engine/src/shaders/vulkan/spk_grain_layer_one.comp b/engine/src/shaders/vulkan/spk_grain_layer_one.comp
+--- a/engine/src/shaders/vulkan/spk_grain_layer_one.comp
++++ b/engine/src/shaders/vulkan/spk_grain_layer_one.comp
+@@ -28,6 +28,7 @@ void main() {
+     uint i = spk_global_index();
+     uint K = meta[0], n = meta[1], positive = meta[2], seed = meta[3], sl = meta[4];
+     if (i >= n) return;
++    uint sample_id = i + meta[6] + (i / meta[5]) * meta[7];
+     for (uint ch = 0u; ch < 3u; ++ch) {
+         precise float v = cmy[3u * i + ch];
+         if (positive != 0u) v = -v;
+@@ -43,7 +44,7 @@ void main() {
+         else if (mode == 1) d = ylay[(K - 1u) * 9u + col];
+         else { float y0 = ylay[low * 9u + col], y1 = ylay[(low + 1u) * 9u + col]; d = y0 + t * (y1 - y0); }
+         d += lp[4u * col];
+-        Rng rng = rng_init(i, streams[col], seed);
++        Rng rng = rng_init(sample_id, streams[col], seed);
+         dst[3u * i + ch] = layer_draw(rng, d, lp[4u * col + 1u], lp[4u * col + 2u], lp[4u * col + 3u]);
+     }
+ }
+diff --git a/engine/src/shaders/vulkan/spk_lognormal_field.comp b/engine/src/shaders/vulkan/spk_lognormal_field.comp
+--- a/engine/src/shaders/vulkan/spk_lognormal_field.comp
++++ b/engine/src/shaders/vulkan/spk_lognormal_field.comp
+@@ -18,17 +18,18 @@ void main() {
+     uint i = spk_global_index();
+     uint n = meta[0], seed = meta[1], stream0 = meta[2], per_channel = meta[3];
+     if (i >= n) return;
++    uint sample_id = i + meta[5] + (i / meta[4]) * meta[6];
+     float m = p[0], s = p[1];
+     precise float sig = sqrt(log(1.0 + (s * s) / (m * m)));
+     precise float mu = log(m) - 0.5 * sig * sig;
+     if (per_channel != 0u) {
+         for (uint ch = 0u; ch < 3u; ++ch) {
+-            Rng rng = rng_init(i, stream0 + ch, seed);
++            Rng rng = rng_init(sample_id, stream0 + ch, seed);
+             precise float v = exp(mu + sig * rng_normal(rng));
+             dst[3u * i + ch] = v;
+         }
+     } else {
+-        Rng rng = rng_init(i, stream0, seed);
++        Rng rng = rng_init(sample_id, stream0, seed);
+         precise float v = exp(mu + sig * rng_normal(rng));
+         dst[3u * i] = v; dst[3u * i + 1u] = v; dst[3u * i + 2u] = v;
+     }

@@ -19,6 +19,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
+import java.nio.file.Files
 import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
@@ -170,13 +171,11 @@ class FrameStore internal constructor(private val context: Context) {
     private val _frames = MutableStateFlow<List<Frame>>(emptyList())
     val frames: StateFlow<List<Frame>> = _frames
     private var completeIndex = false
-    @Volatile private var loaded = false
 
     fun load(): Unit = synchronized(lock) {
-        if (loaded) return
-        loaded = true
+        if (completeIndex) return
         val list = runCatching {
-            val array = if (indexFile.exists()) JSONArray(indexFile.readText()) else JSONArray()
+            val array = if (Files.notExists(indexFile.toPath())) JSONArray() else JSONArray(indexFile.readText())
             val entries = (0 until array.length()).mapNotNull { array.optJSONObject(it)?.let(Frame::fromJson) }
             completeIndex = entries.size == array.length() && entries.distinctBy { it.id }.size == entries.size
             entries
@@ -186,6 +185,12 @@ class FrameStore internal constructor(private val context: Context) {
     }
 
     fun byId(id: String) = _frames.value.firstOrNull { it.id == id }
+
+    // A partial index is useful for viewing, but writing it back would discard missing rows.
+    private fun requireWritableIndex() {
+        load()
+        if (!completeIndex) throw IOException("Could not read the full photo index")
+    }
 
     private fun currentMember(target: Frame): Frame? = byId(target.id)?.takeIf {
         it.uri == target.uri && it.sourceMember == target.sourceMember
@@ -290,17 +295,22 @@ class FrameStore internal constructor(private val context: Context) {
         null
     }
 
-    /** True while a frame on the table reads [uri], so its grant must not be released by anyone else. */
-    fun holds(uri: String): Boolean {
+    /** A missing row cannot prove a grant is unused until the whole index is readable. */
+    fun holds(uri: String): Boolean = synchronized(lock) {
         load()
-        return _frames.value.any { it.uri == uri }
+        !completeIndex || _frames.value.any { it.uri == uri }
     }
 
-    /** Records [id]'s upright shape once the editor has opened it (most RAWs report none before). */
-    fun setSize(id: String, width: Int, height: Int): Unit = synchronized(lock) {
+    /** Records upright dimensions resolved by the editor (providers often omit RAW sizes). */
+    fun setSourceSize(id: String, source: SourceInfo): Unit = synchronized(lock) {
+        requireWritableIndex()
         val f = byId(id) ?: return
-        if (width <= 0 || height <= 0 || (f.width == width && f.height == height)) return
-        commitIndex(_frames.value.map { if (it.id == id) it.copy(width = width, height = height) else it })
+        val sourceWidth = source.sourceWidth
+        val sourceHeight = source.sourceHeight
+        if (sourceWidth <= 0 || sourceHeight <= 0 || (f.width == sourceWidth && f.height == sourceHeight)) return
+        commitIndex(_frames.value.map {
+            if (it.id == id) it.copy(width = sourceWidth, height = sourceHeight) else it
+        })
     }
 
     /**
@@ -308,8 +318,8 @@ class FrameStore internal constructor(private val context: Context) {
      * keeps its index entry and edit. Returns how many were new.
      */
     fun import(uris: List<Uri>, progress: (Int) -> Unit = {}): Int {
-        load()
         if (uris.isEmpty()) return 0
+        requireWritableIndex()
         val loader = SourceLoader(context)
         var added = 0
         val now = System.currentTimeMillis()
@@ -413,6 +423,7 @@ class FrameStore internal constructor(private val context: Context) {
 
     /** Writes [id]'s sidecar and marks the frame edited, or returns false if [id] is absent. */
     fun saveEdit(id: String, edit: Edit, wbK: Double, wbTint: Double): Boolean = synchronized(lock) {
+        requireWritableIndex()
         val frame = byId(id) ?: return@synchronized false
         val now = System.currentTimeMillis()
         val updated = frame.copy(edited = true, film = if (edit.noFilm) "" else edit.film, editedAt = now)
@@ -423,6 +434,7 @@ class FrameStore internal constructor(private val context: Context) {
 
     /** Picks, rejects or stars [ids]; null leaves that field alone. */
     fun rate(ids: Set<String>, pick: Int? = null, stars: Int? = null): Unit = synchronized(lock) {
+        requireWritableIndex()
         commitIndex(_frames.value.map { f ->
             if (f.id !in ids) f else f.copy(pick = pick ?: f.pick, stars = (stars ?: f.stars).coerceIn(0, 5))
         })
@@ -434,7 +446,7 @@ class FrameStore internal constructor(private val context: Context) {
      * [inUse] is read under the grant lock, together with queue owner publication.
      */
     fun remove(ids: Set<String>, inUse: () -> Set<String>): Unit = synchronized(lock) {
-        load()
+        requireWritableIndex()
         val gone = _frames.value.filter { it.id in ids }
         val uriCounts = _frames.value.groupingBy { it.uri }.eachCount()
         for (frame in gone) {

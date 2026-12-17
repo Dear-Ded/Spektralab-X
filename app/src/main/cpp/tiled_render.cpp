@@ -14,6 +14,7 @@
 #include "resize.hpp"
 #include "rgba16_frame_check.hpp"
 #include "rgba8_spool.hpp"
+#include "tiled_highlights.hpp"
 
 namespace spk::android {
 namespace {
@@ -248,9 +249,9 @@ std::string make_tile_params_json(const spk::Json& base_params,
     p.set("geometry_flip_v", spk::Json(false));
     p.set("overscan_active", spk::Json(false));
     p.set("date_imprint_active", spk::Json(false));
-    p.set("input_color_space", spk::Json("ProPhoto RGB"));
+    p.set("input_color_space", spk::Json(std::string("ProPhoto RGB")));
     p.set("input_cctf_decoding", spk::Json(false));
-    p.set("output_color_space", spk::Json("ProPhoto RGB"));
+    p.set("output_color_space", spk::Json(std::string("ProPhoto RGB")));
     p.set("output_cctf_encoding", spk::Json(true));
     p.set("extended_dynamic_range", spk::Json(false));
     if (lock_ev) {
@@ -285,24 +286,25 @@ struct ScopedResult {
     ~ScopedResult() { spk_result_free(&r); }
 };
 
-bool render_tile_session(spk_engine* engine,
-                         const std::vector<float>& tile_rgb,
-                         uint32_t tw,
-                         uint32_t th,
-                         const std::string& tile_params,
-                         const ViewFlags& view,
-                         const OutputCancel& cancel,
-                         ScopedResult& result,
-                         std::string& error) {
+using TileSession = std::unique_ptr<spk_session, decltype(&spk_session_release)>;
+
+TileSession open_tile_session(spk_engine* engine, const std::vector<float>& tile_rgb,
+                              uint32_t tw, uint32_t th, const std::string& tile_params,
+                              const OutputCancel& cancel, std::string& error) {
     cancel.check();
     const spk_image input{tile_rgb.data(), tw, th, 3};
-    std::unique_ptr<spk_session, decltype(&spk_session_release)> tile_sess(
-        spk_open(engine, &input, tile_params.c_str(), nullptr), &spk_session_release);
+    TileSession tile_sess(spk_open(engine, &input, tile_params.c_str(), nullptr), &spk_session_release);
     if (!tile_sess) {
         const char* e = spk_last_error(nullptr);
         error = std::string("tile open: ") + (e && *e ? e : "unknown error");
-        return false;
     }
+    return tile_sess;
+}
+
+bool render_tile_session(TileSession tile_sess, uint32_t tw, uint32_t th,
+                         const ViewFlags& view, const OutputCancel& cancel,
+                         ScopedResult& result, std::string& error) {
+    if (!tile_sess) return false;
     if (view.no_film) {
         if (!render_view_float(tile_sess.get(), "full", result.r, result.float_rgb, error, cancel)) {
             return false;
@@ -432,7 +434,8 @@ bool render_region_rgba8(spk_engine* engine,
         params, full_src_long, std::max(pad_w, pad_h), lock_ev, metered_ev);
 
     ScopedResult result;
-    if (!render_tile_session(engine, tile_rgb, pad_w, pad_h, tile_params, view, cancel, result, error)) {
+    auto tile = open_tile_session(engine, tile_rgb, pad_w, pad_h, tile_params, cancel, error);
+    if (!render_tile_session(std::move(tile), pad_w, pad_h, view, cancel, result, error)) {
         return false;
     }
 
@@ -516,6 +519,7 @@ bool export_tiled_jpeg444(spk_engine* engine,
     // Solve full-frame exposure once on a lightweight 512 px meter frame.
     double metered_ev = 0.0;
     bool lock_ev = false;
+    int highlight_passes = 0;
     if (!view.no_film) {
         uint32_t mw = src_w, mh = src_h;
         fit_rgb_size(src_w, src_h, 512u, 0, mw, mh);
@@ -542,6 +546,7 @@ bool export_tiled_jpeg444(spk_engine* engine,
         }
         params = resolved_params;
         lock_ev = solve_session_ev(meter_sess.get(), params, metered_ev);
+        highlight_passes = spk::view::highlight_passes(meter_sess.get());
     }
 
     constexpr uint32_t kTileW = 1920;
@@ -551,6 +556,28 @@ bool export_tiled_jpeg444(spk_engine* engine,
 
     const auto x_spans = make_tile_spans(out_w, kTileW, kOverlap);
     const auto y_spans = make_tile_spans(out_h, kTileH, kOverlap);
+
+    const bool film_tiles = !view.no_film && (x_spans.size() > 1 || y_spans.size() > 1);
+    if (film_tiles && !lock_ev) {
+        error = "cannot meter the full frame for tiled export";
+        return false;
+    }
+    // Measure the same cropped, oriented pixels that enter the film pass.
+    // Multi-tile film uses the real source edge instead of shrinking film_format_mm.
+    const auto open_tile = [&](uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
+        std::vector<float> rgb;
+        geom.resample_subrect(src_rgb.data(), 0, 0, src_w, src_h, x, y, w, h, rgb);
+        const auto wire = make_tile_params_json(params, full_src_long,
+            film_tiles ? full_src_long : std::max(w, h), lock_ev, metered_ev);
+        auto tile = open_tile_session(engine, rgb, w, h, wire, cancel, error);
+        if (tile && film_tiles)
+            spk::view::set_texture_frame(tile.get(), full_src_long, out_w, y * out_w + x, 0);
+        return tile;
+    };
+    spk::view::HighlightPeaks peaks;
+    if (film_tiles && highlight_passes &&
+        !measure_frame_peaks(out_w, out_h, kTileW, kTileH, highlight_passes, cancel, open_tile, peaks, error))
+        return false;
 
     auto spool = Rgba8Spool::create(path, out_w, out_h);
     const Layer2::Frame frame = look ? look->frame(out_w, out_h) : Layer2::Frame{};
@@ -578,18 +605,12 @@ bool export_tiled_jpeg444(spk_engine* engine,
             const uint32_t pad_w = pad_x1 - pad_x0;
             const uint32_t pad_h = pad_y1 - pad_y0;
 
-            std::vector<float> tile_rgb;
-            geom.resample_subrect(src_rgb.data(), 0u, 0u, src_w, src_h,
-                                  pad_x0, pad_y0, pad_w, pad_h, tile_rgb);
-
-            const std::string tile_params = make_tile_params_json(
-                params, full_src_long, std::max(pad_w, pad_h), lock_ev, metered_ev);
-
+            auto tile = open_tile(pad_x0, pad_y0, pad_w, pad_h);
+            if (tile && peaks.exposure) spk::view::set_highlight_peaks(tile.get(), peaks);
             ScopedResult tile_res;
-            if (!render_tile_session(engine, tile_rgb, pad_w, pad_h, tile_params, view, cancel, tile_res, error)) {
+            if (!render_tile_session(std::move(tile), pad_w, pad_h, view, cancel, tile_res, error)) {
                 return false;
             }
-            std::vector<float>().swap(tile_rgb);
 
             const uint32_t dx0 = xs.start - pad_x0;
             const uint32_t dy0 = ys.start - pad_y0;

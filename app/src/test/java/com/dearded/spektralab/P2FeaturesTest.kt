@@ -96,6 +96,69 @@ class P2FeaturesTest {
     }
 
     @Test
+    fun `negative inversion sampling is not locked to one checkerboard phase`() {
+        // 320x320 board, gate = [32, 288) = 256x256 = 65536 px, so the sampling stride is 2 from an
+        // even origin. The old fixed grid therefore always had x + y even and read ONE checker value.
+        val n = 320
+        val lo = 0.1f
+        val hi = 0.8f
+        val g0 = n / 10
+        val g1 = n - n / 10
+        for (phase in 0..1) {
+            val rgb = FloatArray(n * n * 3)
+            for (y in 0 until n) for (x in 0 until n) {
+                val v = if (((x + y + phase) and 1) == 1) hi else lo
+                val i = (y * n + x) * 3
+                rgb[i] = v
+                rgb[i + 1] = v
+                rgb[i + 2] = v
+            }
+            val input = rgb.copyOf()
+
+            // Precondition: the old stride-2 grid hits exactly one phase of this board.
+            val oldHits = IntArray(2)
+            for (y in g0 until g1 step 2) for (x in g0 until g1 step 2) oldHits[(x + y + phase) and 1]++
+            assertTrue("old grid should read a single phase (phase=$phase): ${oldHits.toList()}", oldHits[0] == 0 || oldHits[1] == 0)
+
+            // Independent reference: every pixel of the gate, sorted; no reuse of the production sampler.
+            val gate = FloatArray((g1 - g0) * (g1 - g0))
+            var k = 0
+            for (y in g0 until g1) for (x in g0 until g1) gate[k++] = input[(y * n + x) * 3]
+            gate.sort()
+            fun pct(q: Double): Float = gate[(q * (gate.size - 1) + 0.5).toInt()]
+            val refBase = pct(0.985)
+            val refLo = pct(0.010)
+            val refD = kotlin.math.log10(refBase / refLo)
+            assertEquals("reference base, phase=$phase", hi, refBase, 0f)
+            assertEquals("reference low, phase=$phase", lo, refLo, 0f)
+
+            NegativeInversion.invertProPhotoRgbInPlace(
+                rgb = rgb,
+                width = n,
+                height = n,
+                enabled = true,
+                mode = NegativeScanMode.COLOR_C41,
+                contrast = 1.0,
+            )
+
+            // Per-pixel match against the reference (hi -> 0, lo -> 1). Old sampler: phase 0 gives all
+            // zeros (base = lo), phase 1 gives 1.325 on the lo cells (base = hi, span floored to 0.25).
+            var bad = 0
+            var firstBad = -1
+            for (p in 0 until n * n) for (c in 0..2) {
+                val u = (kotlin.math.log10(refBase / input[p * 3 + c]) / refD).coerceIn(0f, 1f)
+                val expected = u.pow(2.2f)
+                val actual = rgb[p * 3 + c]
+                if (!actual.isFinite() || abs(expected - actual) > 1e-5f) {
+                    if (firstBad < 0) firstBad = p * 3 + c
+                    bad++
+                }
+            }
+            assertEquals("phase=$phase: $bad samples differ from full-gate reference (first at index $firstBad)", 0, bad)
+        }
+    }
+
+    @Test
     fun `Edit negative scan roundtrips wire JSON, keeps default JSON clean, and pastes across rolls`() {
         val defaultJson = Edit().toJson()
         assertFalse(defaultJson.has("x_negative_scan"))

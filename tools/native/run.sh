@@ -22,6 +22,8 @@ BUILD_DIR="$build/jni-text" bash "$repo/tools/native/run_jni_text.sh"
 "$cxx" "${flags[@]}" -I"$app" "$repo/tools/native/local_tone.cpp" \
     "$app/layer2.cpp" -o "$build/local_tone"
 "$build/local_tone"
+"$cxx" "${flags[@]}" -I"$app" "$repo/tools/native/negative_tiles.cpp" -o "$build/negative_tiles"
+"$build/negative_tiles"
 BUILD_DIR="$build/layer2-domains" bash "$repo/tools/native/run_layer2_domains.sh"
 "$cxx" "${flags[@]}" -I"$app" "$repo/tools/native/curve_regression.cpp" -o "$build/curve_regression"
 "$build/curve_regression"

@@ -19,6 +19,8 @@
 #include <thread>
 #include <vector>
 
+#include "row_workers.hpp"
+
 namespace spk::android {
 
 struct NegativeScanOptions {
@@ -41,6 +43,20 @@ inline float percentile_in_place(std::vector<float>& values, double q) {
     const size_t idx = std::min(values.size() - 1, size_t(std::llround(clamped * double(values.size() - 1))));
     std::nth_element(values.begin(), values.begin() + std::ptrdiff_t(idx), values.end());
     return values[idx];
+}
+
+// Deterministic per-cell hash (murmur3-style finalizer). The calibration samples one
+// jittered point per stride x stride cell instead of the cell corner, so a periodic
+// pattern (checkerboard, fine screen) cannot lock onto a single phase of a fixed grid.
+// Kotlin `NegativeInversion.cellHash` mirrors this bit for bit.
+inline uint32_t cell_hash(uint32_t i, uint32_t j) {
+    uint32_t h = (i * 0x9E3779B1u) ^ (j * 0x85EBCA77u);
+    h ^= h >> 15;
+    h *= 0x2C1B3C6Du;
+    h ^= h >> 12;
+    h *= 0x297A2D39u;
+    h ^= h >> 15;
+    return h;
 }
 
 inline float smooth_density_toe(float u) {
@@ -67,12 +83,50 @@ inline float density_to_linear_positive(float norm_density, float exponent) {
 
 }  // namespace neg_detail
 
-inline void invert_negative_prophoto_rgb(std::vector<float>& rgb,
-                                         uint32_t w,
-                                         uint32_t h,
-                                         const NegativeScanOptions& opts) {
-    if (!opts.enabled || w == 0 || h == 0 || rgb.size() < size_t(w) * h * 3) return;
+struct NegativeCalibration {
+    bool active = false;
+    bool bw = false;
+    float base[3] = {0.5f, 0.5f, 0.5f};
+    float inv_d_scale[3] = {1.0f, 1.0f, 1.0f};
+    float exponent = 2.2f;
 
+    void apply_row(float* row, uint32_t w) const {
+        if (!active) return;
+        if (bw) {
+            for (uint32_t x = 0; x < w; ++x) {
+                const float r = std::isfinite(row[3 * x + 0]) ? std::max(0.0f, row[3 * x + 0]) : 0.0f;
+                const float g = std::isfinite(row[3 * x + 1]) ? std::max(0.0f, row[3 * x + 1]) : 0.0f;
+                const float b = std::isfinite(row[3 * x + 2]) ? std::max(0.0f, row[3 * x + 2]) : 0.0f;
+                const float t = std::max(neg_detail::kMinTransmittance,
+                    neg_detail::kProPhotoLumaR * r +
+                    neg_detail::kProPhotoLumaG * g +
+                    neg_detail::kProPhotoLumaB * b);
+                const float d = std::max(0.0f, std::log10(base[0] / t));
+                const float pos = neg_detail::density_to_linear_positive(d * inv_d_scale[0], exponent);
+                row[3 * x + 0] = pos;
+                row[3 * x + 1] = pos;
+                row[3 * x + 2] = pos;
+            }
+        } else {
+            for (uint32_t x = 0; x < w; ++x) {
+                for (int c = 0; c < 3; ++c) {
+                    const float v = row[3 * x + c];
+                    const float t = std::isfinite(v) ? std::max(neg_detail::kMinTransmittance, v) : base[c];
+                    const float d = std::max(0.0f, std::log10(base[c] / t));
+                    row[3 * x + c] = neg_detail::density_to_linear_positive(d * inv_d_scale[c], exponent);
+                }
+            }
+        }
+    }
+};
+
+// Estimate one film base from the original frame, independent of any crop
+// or tile grid. The sampler returns a single linear ProPhoto pixel.
+template <typename ReadPixel>
+NegativeCalibration calibrate_negative(uint32_t w, uint32_t h, const NegativeScanOptions& opts,
+                                        ReadPixel&& read_pixel) {
+    NegativeCalibration calibration;
+    if (!opts.enabled || !w || !h) return calibration;
     const uint32_t x0 = w >= 10 ? w / 10 : 0u;
     const uint32_t y0 = h >= 10 ? h / 10 : 0u;
     const uint32_t x1 = w >= 10 ? (w - w / 10) : w;
@@ -89,12 +143,16 @@ inline void invert_negative_prophoto_rgb(std::vector<float>& rgb,
     const size_t est = size_t((cw + stride - 1) / stride) * ((ch + stride - 1) / stride);
     for (int c = 0; c < 3; ++c) samples[c].reserve(est);
 
-    for (uint32_t y = y0; y < y1; y += stride) {
-        const float* row = rgb.data() + size_t(y) * w * 3;
-        for (uint32_t x = x0; x < x1; x += stride) {
-            const float r = row[3 * x + 0];
-            const float g = row[3 * x + 1];
-            const float b = row[3 * x + 2];
+    // One jittered point per stride x stride cell; offsets outside the gate are skipped.
+    for (uint32_t y = y0, j = 0; y < y1; y += stride, ++j) {
+        for (uint32_t x = x0, i = 0; x < x1; x += stride, ++i) {
+            const uint32_t cell = neg_detail::cell_hash(i, j);
+            const uint32_t sx = x + cell % stride;
+            const uint32_t sy = y + (cell >> 16) % stride;
+            if (sx >= x1 || sy >= y1) continue;
+            float c[3];
+            read_pixel(sx, sy, c);
+            const float r = c[0], g = c[1], b = c[2];
             if (!std::isfinite(r) || !std::isfinite(g) || !std::isfinite(b)) continue;
             if (opts.bw) {
                 const float lum = std::max(neg_detail::kMinTransmittance,
@@ -110,10 +168,11 @@ inline void invert_negative_prophoto_rgb(std::vector<float>& rgb,
         }
     }
 
-    if (samples[0].empty()) return;
-
-    float base[3] = {0.5f, 0.5f, 0.5f};
-    float inv_d_scale[3] = {1.0f, 1.0f, 1.0f};
+    if (samples[0].empty()) return calibration;
+    calibration.active = true;
+    calibration.bw = opts.bw;
+    auto& base = calibration.base;
+    auto& inv_d_scale = calibration.inv_d_scale;
 
     if (opts.bw) {
         std::vector<float> lum_copy = samples[0];
@@ -140,59 +199,27 @@ inline void invert_negative_prophoto_rgb(std::vector<float>& rgb,
     }
 
     const float contrast = std::isfinite(opts.contrast) ? std::clamp(opts.contrast, 0.4f, 2.5f) : 1.0f;
-    const float exponent = 2.2f / contrast;
+    calibration.exponent = 2.2f / contrast;
+    return calibration;
+}
 
+inline void invert_negative_prophoto_rgb(std::vector<float>& rgb,
+                                         uint32_t w,
+                                         uint32_t h,
+                                         const NegativeScanOptions& opts) {
+    if (!opts.enabled || !w || !h || rgb.size() < size_t(w) * h * 3) return;
+    const auto calibration = calibrate_negative(w, h, opts, [&](uint32_t x, uint32_t y, float* out) {
+        std::copy_n(rgb.data() + (size_t(y) * w + x) * 3, 3, out);
+    });
+    if (!calibration.active) return;
     const auto process_rows = [&](uint32_t ry0, uint32_t ry1) {
-        for (uint32_t y = ry0; y < ry1; ++y) {
-            float* row = rgb.data() + size_t(y) * w * 3;
-            if (opts.bw) {
-                for (uint32_t x = 0; x < w; ++x) {
-                    const float r = std::isfinite(row[3 * x + 0]) ? std::max(0.0f, row[3 * x + 0]) : 0.0f;
-                    const float g = std::isfinite(row[3 * x + 1]) ? std::max(0.0f, row[3 * x + 1]) : 0.0f;
-                    const float b = std::isfinite(row[3 * x + 2]) ? std::max(0.0f, row[3 * x + 2]) : 0.0f;
-                    const float t = std::max(neg_detail::kMinTransmittance,
-                        neg_detail::kProPhotoLumaR * r +
-                        neg_detail::kProPhotoLumaG * g +
-                        neg_detail::kProPhotoLumaB * b);
-                    const float d = std::max(0.0f, std::log10(base[0] / t));
-                    const float pos = neg_detail::density_to_linear_positive(d * inv_d_scale[0], exponent);
-                    row[3 * x + 0] = pos;
-                    row[3 * x + 1] = pos;
-                    row[3 * x + 2] = pos;
-                }
-            } else {
-                for (uint32_t x = 0; x < w; ++x) {
-                    for (int c = 0; c < 3; ++c) {
-                        const float v = row[3 * x + c];
-                        const float t = std::isfinite(v) ? std::max(neg_detail::kMinTransmittance, v) : base[c];
-                        const float d = std::max(0.0f, std::log10(base[c] / t));
-                        row[3 * x + c] = neg_detail::density_to_linear_positive(d * inv_d_scale[c], exponent);
-                    }
-                }
-            }
-        }
+        for (uint32_t y = ry0; y < ry1; ++y)
+            calibration.apply_row(rgb.data() + size_t(y) * w * 3, w);
     };
 
     const uint64_t total_px = uint64_t(w) * h;
     const uint32_t workers = total_px < 500'000u ? 1u : std::min(4u, std::max(1u, std::thread::hardware_concurrency()));
-    if (workers <= 1u || h < workers) {
-        process_rows(0u, h);
-    } else {
-        std::vector<std::thread> pool;
-        pool.reserve(workers - 1);
-        const uint32_t band = (h + workers - 1) / workers;
-        for (uint32_t i = 0; i < workers; ++i) {
-            const uint32_t by0 = i * band;
-            const uint32_t by1 = std::min(h, by0 + band);
-            if (by0 >= by1) break;
-            if (i + 1 == workers || by1 == h) {
-                process_rows(by0, by1);
-                break;
-            }
-            pool.emplace_back(process_rows, by0, by1);
-        }
-        for (auto& t : pool) t.join();
-    }
+    run_rows(h, workers, process_rows);
 }
 
 }  // namespace spk::android
